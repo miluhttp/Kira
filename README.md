@@ -41,7 +41,7 @@ La [guía de validación](docs/validacion.md) detalla la cobertura y la comproba
 
 ## Comportamiento y límites
 
-- La sala dura hasta cuatro horas. El código de ocho caracteres caduca tras 30 minutos y se puede renovar. Al expulsar al invitado, se emite otro código. La plaza de una sesión desconectada se guarda 90 segundos. Los reinicios del servidor terminan las salas activas.
+- La sala dura hasta cuatro horas. El código de ocho caracteres es válido mientras la sala siga abierta o hasta que se genere otro. Al expulsar al invitado, se emite otro código. La plaza de una sesión desconectada se guarda 90 segundos. Los reinicios del servidor terminan las salas activas.
 - La vista previa y la captura se mantienen durante una desconexión temporal de señalización. Si recargas la página del anfitrión, el navegador requiere elegir la pestaña de nuevo. Para mostrar un código después de recargar, genera otro.
 - El anfitrión requiere Chrome o Edge de escritorio con acceso a captura de pestaña. Si el navegador no devuelve una superficie identificada como pestaña, la captura se libera. El audio de pestaña y la exclusión del cursor dependen del navegador y del sistema. El contenido protegido puede verse negro o quedar silenciado. [Controles de captura de Chromium](https://developer.chrome.com/docs/web-platform/screen-sharing-controls) · [Especificación Screen Capture](https://w3c.github.io/mediacapture-screen-share/)
 - La meta es hasta 1080p y 30 fps en una fuente compatible. La resolución efectiva depende de la pestaña, el navegador y la conexión. El navegador ajusta el envío mediante su control de congestión. La latencia mostrada es RTT de red. [Especificación WebRTC](https://w3c.github.io/webrtc-pc/webrtc.html)

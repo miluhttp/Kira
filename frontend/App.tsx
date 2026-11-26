@@ -40,7 +40,7 @@ function Home({ roomId, enter }: { roomId: string | null; enter: (session: Sessi
     setPending('create');
     try {
       const result = await createRoom();
-      enter(result, { code: result.code, codeExpiresAt: result.codeExpiresAt });
+      enter(result, { code: result.code });
     } catch (failure) {
       setCreatingError(errorMessage(failure));
       setPending(null);
@@ -112,14 +112,12 @@ function Home({ roomId, enter }: { roomId: string | null; enter: (session: Sessi
   </>;
 }
 
-function ShareControls({ session, invitation, codeExpiresAt, disabled, renew }: {
-  session: Session; invitation: Invitation | null; codeExpiresAt?: number; disabled: boolean; renew: () => void;
+function ShareControls({ session, invitation, disabled, renew }: {
+  session: Session; invitation: Invitation | null; disabled: boolean; renew: () => void;
 }) {
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
   const [copyError, setCopyError] = useState(false);
   const link = location.origin + '/r/' + session.roomId;
-  const deadline = invitation?.codeExpiresAt ?? codeExpiresAt;
-  const expires = deadline ? new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' }).format(deadline) : null;
   async function copy(value: string, field: 'link' | 'code') {
     try {
       await navigator.clipboard.writeText(value);
@@ -136,7 +134,7 @@ function ShareControls({ session, invitation, codeExpiresAt, disabled, renew }: 
       <input id="invite-link" readOnly value={link} onFocus={(event) => event.currentTarget.select()} />
       <button type="button" className="icon-button" onClick={() => void copy(link, 'link')} aria-label="Copiar enlace">{copied === 'link' ? <Check /> : <Copy />}</button>
     </div>
-    <div className="code-label"><label className="share-label" htmlFor="invite-code">Código de acceso</label>{expires && invitation && <span>Vence a las {expires}</span>}</div>
+    <label className="share-label" htmlFor="invite-code">Código de acceso</label>
     <div className="copy-field code-copy">
       <input id="invite-code" readOnly value={invitation?.code ?? ''} placeholder="Genera un código" onFocus={(event) => event.currentTarget.select()} />
       <button type="button" className="icon-button" disabled={!invitation} onClick={() => invitation && void copy(invitation.code, 'code')} aria-label="Copiar código">{copied === 'code' ? <Check /> : <Copy />}</button>
@@ -213,7 +211,7 @@ function Room({ session, initialInvitation, exit }: { session: Session; initialI
           </section>
         </div>
         {host && <aside className="room-side">
-          <ShareControls session={session} invitation={room.invitation} codeExpiresAt={room.snapshot?.codeExpiresAt}
+          <ShareControls session={session} invitation={room.invitation}
             disabled={room.busy || !isOnline} renew={() => void room.action('room:invite')} />
           <section className="room-panel audience" aria-labelledby="audience-title">
             <div className="section-title"><UsersRound size={18} /><h2 id="audience-title">Espectadores</h2><span className="counter">{room.snapshot?.guestOnline ? '1' : '0'} / 1</span></div>

@@ -5,7 +5,7 @@ export const tokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const codeSchema = z.string().trim().toUpperCase().regex(/^[A-Z2-9]{4}-?[A-Z2-9]{4}$/).transform((code) => code.replace('-', ''));
 export const joinSchema = z.object({ code: codeSchema }).strict();
 export const sessionSchema = z.object({ roomId: roomIdSchema, token: tokenSchema, role: z.enum(['host', 'guest']) });
-export const invitationSchema = z.object({ code: z.string().regex(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/), codeExpiresAt: z.number() });
+export const invitationSchema = z.object({ code: z.string().regex(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/) });
 export const hostSessionSchema = sessionSchema.extend(invitationSchema.shape);
 export const iceConfigSchema = z.object({
   iceServers: z.array(z.object({
@@ -38,7 +38,7 @@ export type Signal = z.infer<typeof signalSchema>;
 export type IceConfig = z.infer<typeof iceConfigSchema>;
 export type EndReason = 'closed' | 'expired' | 'kicked' | 'replaced';
 export type ErrorCode =
-  | 'invalid_request' | 'invalid_code' | 'code_expired' | 'room_missing'
+  | 'invalid_request' | 'invalid_code' | 'room_missing'
   | 'room_full' | 'capacity' | 'session_expired' | 'forbidden'
   | 'limited' | 'stale' | 'offline' | 'internal';
 export type Result<T = undefined> = { ok: true } & (T extends undefined ? object : { data: T }) | { ok: false; error: ErrorCode };
@@ -46,7 +46,6 @@ export type Result<T = undefined> = { ok: true } & (T extends undefined ? object
 export interface Snapshot {
   generation: number;
   expiresAt: number;
-  codeExpiresAt: number;
   live: boolean;
   hostOnline: boolean;
   guestOnline: boolean;

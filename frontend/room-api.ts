@@ -5,7 +5,6 @@ import type { ErrorCode, IceConfig, Session } from '../shared/contracts.ts';
 export const messages: Record<ErrorCode, string> = {
   invalid_request: 'Comprueba que el enlace y el código estén completos.',
   invalid_code: 'El código de acceso es incorrecto.',
-  code_expired: 'El código caducó. Pide al anfitrión que genere otro.',
   room_missing: 'La sala ya no está disponible.',
   room_full: 'La sala ya tiene un invitado.',
   capacity: 'El servicio está al límite de salas. Inténtalo en unos minutos.',

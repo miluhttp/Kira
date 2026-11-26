@@ -3,7 +3,6 @@ import type { EndReason, ErrorCode, Invitation, Session, Snapshot } from '../sha
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const roomLifetime = 4 * 60 * 60_000;
-const codeLifetime = 30 * 60_000;
 const reconnectGrace = 90_000;
 
 export class RequestError extends Error {
@@ -26,7 +25,6 @@ interface Member {
 interface Room {
   id: string;
   expiresAt: number;
-  codeExpiresAt: number;
   codeHash: Buffer;
   host: Member;
   guest?: Member;
@@ -62,7 +60,7 @@ export class Rooms {
     while (this.rooms.has(id)) id = randomBytes(12).toString('base64url');
     const host = this.member(id, 'host');
     const room: Room = {
-      id, host: host.member, codeExpiresAt: 0, codeHash: Buffer.alloc(32),
+      id, host: host.member, codeHash: Buffer.alloc(32),
       expiresAt: this.now() + roomLifetime, generation: 1, live: false,
     };
     this.rooms.set(id, room);
@@ -77,15 +75,12 @@ export class Rooms {
   invite(room: Room): Invitation {
     const code = Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('');
     room.codeHash = this.hashCode(room.id, code);
-    room.codeExpiresAt = Math.min(room.expiresAt, this.now() + codeLifetime);
-    this.publish(room);
-    return { code: code.slice(0, 4) + '-' + code.slice(4), codeExpiresAt: room.codeExpiresAt };
+    return { code: code.slice(0, 4) + '-' + code.slice(4) };
   }
 
   join(id: string, code: string) {
     const room = this.rooms.get(id);
-    if (!room) throw new RequestError('room_missing', 404);
-    if (this.now() >= room.codeExpiresAt) throw new RequestError('code_expired', 410);
+    if (!room || this.now() >= room.expiresAt) throw new RequestError('room_missing', 404);
     if (!timingSafeEqual(room.codeHash, this.hashCode(id, code))) throw new RequestError('invalid_code', 403);
     if (room.guest) throw new RequestError('room_full', 409);
     const guest = this.member(id, 'guest');
@@ -144,7 +139,7 @@ export class Rooms {
 
   private publish(room: Room) {
     const state: Snapshot = {
-      generation: room.generation, expiresAt: room.expiresAt, codeExpiresAt: room.codeExpiresAt,
+      generation: room.generation, expiresAt: room.expiresAt,
       live: room.live, hostOnline: Boolean(room.host.socketId), guestOnline: Boolean(room.guest?.socketId),
       guestReserved: Boolean(room.guest),
     };

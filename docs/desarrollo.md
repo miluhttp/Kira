@@ -4,7 +4,7 @@
 
 El servicio Express aloja la web y coordina una sala con un anfitrión y un invitado. El navegador del anfitrión elige la pestaña y conserva la vista previa local. WebRTC negocia el envío directo y puede usar TURN mediante credenciales temporales si se configura. Frente a un SFU, el enlace directo reduce la infraestructura para este aforo. Un sitio estático por sí solo requeriría un servicio adicional para autenticar y señalizar.
 
-Las salas viven cuatro horas en memoria, el código permite entrar durante 30 minutos y una reserva desconectada dura hasta 90 segundos. Una sesión de anfitrión o invitado se mantiene por pestaña. Se renueva la generación de señalización al cambiar el estado de la transmisión o la conexión de sus participantes. El anfitrión inicia la negociación.
+Las salas viven cuatro horas en memoria. El código permite entrar mientras la sala siga abierta y se invalida si se emite uno nuevo. Una reserva desconectada dura hasta 90 segundos. Una sesión de anfitrión o invitado se mantiene por pestaña. Se renueva la generación de señalización al cambiar el estado de la transmisión o la conexión de sus participantes. El anfitrión inicia la negociación.
 
 Cada enlace usa una instancia independiente de `MediaPeer`. Para ampliar el aforo, el servidor tendría que mantener una colección de invitados y direccionar una conexión por invitado. El ancho de banda de subida del anfitrión crecería con cada conexión; el límite actual es un invitado.
 

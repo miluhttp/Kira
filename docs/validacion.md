@@ -6,7 +6,7 @@ El 26 de noviembre de 2026 pasaron las 16 pruebas de Vitest y las tres de Playwr
 
 | Comprobación | Evidencia |
 | --- | --- |
-| Salas privadas y sesiones | Vitest verifica alta, cierre, aforo, código inválido, caducidad del código, caducidad con sockets abiertos, reserva de reconexión y autorización por rol y origen. |
+| Salas privadas y sesiones | Vitest verifica alta, cierre, aforo, códigos incorrectos, validez del código hasta el fin de la sala, caducidad con sockets abiertos, reserva de reconexión y autorización por rol y origen. |
 | Protección contra intentos repetidos | Las pruebas HTTP verifican el bloqueo por IP y sala, el encabezado `Retry-After` y el restablecimiento de acceso tras el intervalo. |
 | Señalización | Las pruebas de Socket.IO verifican SDP, candidatos ICE, alcance de sala, rechazo de generaciones anteriores y revocación de la sesión al expulsar. |
 | Captura y ICE | Vitest verifica que se solicite audio de pestaña, se rechacen superficies distintas, se liberen las pistas y se esperen las descripciones remotas antes de aplicar candidatos. |

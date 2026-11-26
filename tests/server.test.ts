@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import { createWatchServer } from '../backend/server.ts';
 import { defaultIce } from '../backend/ice.ts';
-import type { ClientEvents, ServerEvents, Session, Snapshot } from '../shared/contracts.ts';
+import type { ClientEvents, Invitation, ServerEvents, Session, Snapshot } from '../shared/contracts.ts';
 
 type Client = Socket<ServerEvents, ClientEvents>;
 let app: ReturnType<typeof createWatchServer>;
@@ -38,7 +38,7 @@ async function post(path: string, body: object, headers: Record<string, string> 
 async function create() {
   const response = await post('/api/rooms', {});
   expect(response.status).toBe(201);
-  return await response.json() as Session & { code: string; codeExpiresAt: number };
+  return await response.json() as Session & Invitation;
 }
 
 async function join(roomId: string, code: string) {
@@ -104,16 +104,17 @@ describe('salas y señalización', () => {
     expect((await join(room.roomId, room.code)).status).toBe(404);
   });
 
-  it('caduca el código y las sesiones aunque exista un socket abierto', async () => {
+  it('acepta el mismo código mientras la sala siga abierta y lo invalida al caducar la sala', async () => {
     const room = await create();
     const host = connect(room.token);
     const state = await enter(host);
-    now = room.codeExpiresAt + 1;
-    expect(await (await join(room.roomId, room.code)).json()).toEqual({ error: 'code_expired' });
+    now = state.expiresAt - 1000;
+    expect((await join(room.roomId, room.code)).status).toBe(201);
     const expired = new Promise((resolve) => host.once('room:ended', resolve));
     now = state.expiresAt + 1;
     app.sweep();
     expect(await expired).toBe('expired');
+    expect((await join(room.roomId, room.code)).status).toBe(404);
     await expect(enter(connect(room.token))).rejects.toThrow('session_expired');
   });
 
