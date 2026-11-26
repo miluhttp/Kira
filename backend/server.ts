@@ -8,7 +8,7 @@ import { Server } from 'socket.io';
 import type { Socket } from 'socket.io';
 import { joinSchema, roomIdSchema, signalSchema, tokenSchema } from '../shared/contracts.ts';
 import type { ClientEvents, Result, ServerEvents } from '../shared/contracts.ts';
-import { createIceConfig, defaultIce } from './ice.ts';
+import { createIceConfig, defaultIce, requestIceConfig } from './ice.ts';
 import type { IceOptions } from './ice.ts';
 import { Limits } from './limits.ts';
 import { RequestError, Rooms } from './rooms.ts';
@@ -121,14 +121,21 @@ export function createWatchServer(options: Options = {}) {
     rooms.sweep();
     res.status(201).json(rooms.join(id.data, body.data.code));
   });
-  app.get('/api/ice', (req, res) => {
+  app.get('/api/ice', async (req, res) => {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
     limits.check('ice-ip:' + ip(req), 80, 60_000);
     const { room, member } = authenticate(token);
     limits.check('ice-member:' + member.key, 20, 60_000);
     const settings = options.ice ?? defaultIce;
-    const relayAllowed = room.live && room.host.socketId && room.guest?.socketId;
-    res.json(createIceConfig(relayAllowed ? settings : { stunUrls: settings.stunUrls, turnUrls: [] }, now(), room.expiresAt));
+    const stunOnly = { stunUrls: settings.stunUrls, turnUrls: [] };
+    if (!room.live || !room.host.socketId || !room.guest?.socketId) {
+      res.json(createIceConfig(stunOnly, now(), room.expiresAt));
+      return;
+    }
+    const generation = room.generation;
+    const config = await requestIceConfig(settings, now(), room.expiresAt);
+    authenticate(token);
+    res.json(room.generation === generation ? config : createIceConfig(stunOnly, now(), room.expiresAt));
   });
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'invalid_request' }); });
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {

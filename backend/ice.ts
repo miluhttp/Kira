@@ -1,7 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import { iceConfigSchema } from '../shared/contracts.ts';
 import type { IceConfig } from '../shared/contracts.ts';
 
-export interface IceOptions { stunUrls: string[]; turnUrls: string[]; turnSecret?: string }
+interface XirsysOptions { ident: string; secret: string; channel: string }
+export interface IceOptions { stunUrls: string[]; turnUrls: string[]; turnSecret?: string; xirsys?: XirsysOptions }
+
+const xirsysResponse = z.object({ s: z.literal('ok'), v: iceConfigSchema.pick({ iceServers: true }) });
 
 export const defaultIce: IceOptions = {
   stunUrls: ['stun:stun.cloudflare.com:3478'], turnUrls: [],
@@ -15,4 +20,31 @@ export function createIceConfig(options: IceOptions, now: number, roomExpiresAt:
   const credential = createHmac('sha1', options.turnSecret).update(username).digest('base64');
   iceServers.push({ urls: options.turnUrls, username, credential });
   return { iceServers, expiresAt: seconds * 1000 };
+}
+
+export async function requestIceConfig(options: IceOptions, now: number, roomExpiresAt: number): Promise<IceConfig> {
+  const base = createIceConfig(options, now, roomExpiresAt);
+  const ttl = Math.min(1800, Math.floor((roomExpiresAt - now) / 1000));
+  if (!options.xirsys || ttl < 1) return base;
+
+  const { ident, secret, channel } = options.xirsys;
+  try {
+    const url = 'https://global.xirsys.net/_turn/' + encodeURIComponent(channel) + '?webrtc=1&expire=' + ttl;
+    const response = await fetch(url, {
+      method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(4500),
+      headers: { Authorization: 'Basic ' + Buffer.from(ident + ':' + secret).toString('base64') },
+    });
+    if (!response.ok) throw new Error('TURN request failed');
+    const parsed = xirsysResponse.parse(await response.json());
+    const relay: IceConfig['iceServers'] = [];
+    for (const { urls, username, credential } of parsed.v.iceServers) {
+      const turnUrls = [urls].flat().filter((entry) => /^turns?:[^\s]+$/.test(entry));
+      if (turnUrls.length && username && credential) relay.push({ urls: turnUrls, username, credential });
+    }
+    if (!relay.length) throw new Error('TURN credentials missing');
+    return { iceServers: [...base.iceServers, ...relay], expiresAt: now + ttl * 1000 };
+  } catch {
+    console.warn('Xirsys no proporcionó credenciales TURN. Comprueba la configuración y la cuota del proveedor.');
+    return base;
+  }
 }

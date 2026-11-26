@@ -200,7 +200,7 @@ export class MediaPeer {
       } else if (this.options.role === 'guest') {
         this.options.send({ kind: 'restart', generation: this.options.generation });
       } else {
-        const config = await this.options.ice();
+        const config = await this.options.ice(true);
         if (this.closed) return;
         this.connection.setConfiguration({ ...this.connection.getConfiguration(), iceServers: config.iceServers });
         this.scheduleCredentialRefresh(config);

@@ -16,6 +16,13 @@ const publicOrigin = parsedOrigin?.origin;
 if (development && publicOrigin) throw new Error('El servidor de desarrollo solo escucha en localhost.');
 const turnUrls = values(process.env.TURN_URLS);
 const turnSecret = process.env.TURN_SHARED_SECRET;
+const ident = process.env.XIRSYS_IDENT?.trim();
+const secret = process.env.XIRSYS_SECRET?.trim();
+const channel = process.env.XIRSYS_CHANNEL?.trim();
+const xirsys = ident && secret && channel ? { ident, secret, channel } : undefined;
+if ((ident || secret || channel) && (!xirsys || !/^[A-Za-z0-9_-]+$/.test(xirsys.channel) || xirsys.ident.includes(':') || turnUrls.length)) {
+  throw new Error('Configura XIRSYS_IDENT, XIRSYS_SECRET y XIRSYS_CHANNEL para usar Xirsys como proveedor TURN.');
+}
 const stunUrls = process.env.STUN_URLS === undefined ? defaultIce.stunUrls : values(process.env.STUN_URLS);
 if (Boolean(turnUrls.length) !== Boolean(turnSecret)
   || (turnSecret && turnSecret.length < 32)
@@ -31,7 +38,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535 || !Number.isInteger(ma
 const service = createWatchServer({
   development, publicOrigin, allowLoopback: !publicOrigin, maxRooms,
   trustProxy: Boolean(publicOrigin && (process.env.RENDER === 'true' || process.env.TRUST_PROXY === '1')),
-  ice: { stunUrls, turnUrls, turnSecret },
+  ice: { stunUrls, turnUrls, turnSecret, xirsys },
 });
 
 const vite = development ? await (await import('vite')).createServer({

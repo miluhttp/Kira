@@ -39,7 +39,7 @@ export function roomIce(token: string) {
   let cached: Promise<IceConfig> | undefined;
   let expiry: number | null = null;
   return (refresh = false) => {
-    if (!cached || (expiry !== null && (refresh || expiry - Date.now() <= 120_000))) {
+    if (!cached || refresh || (expiry !== null && expiry - Date.now() <= 120_000)) {
       expiry = null;
       cached = request('/api/ice', iceConfigSchema, { headers: { Authorization: 'Bearer ' + token } }).then((config) => {
         expiry = config.expiresAt;
