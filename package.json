@@ -1,0 +1,38 @@
+{
+    "name":  "watch-together",
+    "version":  "1.0.0",
+    "private":  true,
+    "type":  "module",
+    "engines":  {
+                    "node":  "\u003e=24 \u003c25"
+                },
+    "scripts":  {
+                    "dev":  "node --watch --experimental-transform-types backend/index.ts --dev",
+                    "build":  "npm run typecheck \u0026\u0026 vite build --configLoader runner \u0026\u0026 tsc -p tsconfig.server.json",
+                    "start":  "node dist/server/backend/index.js",
+                    "typecheck":  "tsc --noEmit",
+                    "test":  "vitest run --configLoader runner",
+                    "test:e2e":  "playwright test"
+                },
+    "dependencies":  {
+                         "express":  "^5",
+                         "helmet":  "^8",
+                         "lucide-react":  "^0.577.0",
+                         "react":  "^19",
+                         "react-dom":  "^19",
+                         "socket.io":  "^4.8",
+                         "socket.io-client":  "^4.8",
+                         "zod":  "^4"
+                     },
+    "devDependencies":  {
+                            "@playwright/test":  "^1",
+                            "@types/express":  "^5",
+                            "@types/node":  "^24",
+                            "@types/react":  "^19",
+                            "@types/react-dom":  "^19",
+                            "@vitejs/plugin-react":  "^5",
+                            "typescript":  "~5.9",
+                            "vite":  "^7",
+                            "vitest":  "^4"
+                        }
+}

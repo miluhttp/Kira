@@ -1,0 +1,37 @@
+# Despliegue gratuito
+
+## Render y GitHub privado
+
+1. Crea manualmente un repositorio privado de GitHub y sube el contenido de `watch-together` a su raíz. Excluye `.env`, `node_modules`, `dist` y resultados de prueba. Conserva `package-lock.json`.
+2. En un espacio **Hobby** de Render, conecta GitHub y autoriza únicamente el repositorio del proyecto. Para mantener el objetivo de $0, usa una cuenta sin método de pago y confirma que el servicio diga **Free** antes de crearlo.
+3. Crea un **Blueprint** desde el repositorio para aplicar `render.yaml`. Si eliges un **Web Service** manual, selecciona **Node**, **Free**, una instancia, `npm ci --include=dev && npm run build` como compilación, `npm start` como arranque y `/healthz` como comprobación de estado. Fija `NODE_VERSION=24.13.1` y `NODE_ENV=production`. Desactiva los despliegues automáticos.
+4. Abre la URL HTTPS `onrender.com` asignada por Render y usa ese mismo dominio para las invitaciones. El servidor toma `PORT` y `RENDER_EXTERNAL_URL` del entorno de Render. El proxy de Render termina TLS y el navegador conecta por WSS al mismo origen.
+5. Para una actualización, usa **Manual Deploy**. Avisa a los participantes antes, porque reiniciar el proceso termina las salas activas.
+
+El repositorio es privado. La URL de la aplicación es accesible en Internet y cada sala exige un código de acceso válido. Los proxies alternativos deben terminar TLS y preservar la conexión WebSocket. Si usas uno, configura `PUBLIC_ORIGIN` con el origen HTTPS y activa `TRUST_PROXY=1` solo cuando el proxy de confianza controle la última entrada de `X-Forwarded-For`.
+
+## Cuotas verificadas el 26 de noviembre de 2026
+
+| Recurso | Condiciones publicadas |
+| --- | --- |
+| Render Web Service Free | 512 MB de RAM, 0.1 CPU y 750 horas gratis mensuales por workspace. Suspensión tras 15 minutos sin tráfico entrante. El arranque en frío puede tardar alrededor de un minuto. Render puede reiniciar servicios gratuitos. |
+| Ancho de banda Render Hobby | 5 GB de salida al mes por workspace, compartidos entre sus servicios. Sin método de pago, Render suspende servicios gratuitos al agotar la cuota. Con un método de pago, el exceso puede generar cargos. Los minutos de build también están limitados. |
+| Cloudflare STUN | Descubrimiento de conectividad gratuito e ilimitado según el proveedor. El navegador consulta STUN directamente. |
+| Cloudflare Realtime TURN | 1,000 GB de franquicia, con tarificación de USD 0.05 por GB de salida del relay por encima de la franquicia. Credenciales con TTL por API. |
+| Metered TURN | Prueba de 500 MB de entrada más salida al mes, sin tarjeta según su página de precios. Las credenciales nuevas pueden tardar hasta dos minutos en propagarse. |
+| coturn propio | Software libre sin cuota de proveedor. Depende del equipo, ancho de banda, puertos UDP/TCP y acceso público disponibles. |
+
+[Render Free](https://render.com/docs/free) · [CPU y RAM](https://render.com/articles/from-side-project-to-production-scaling-your-first-app) · [Ancho de banda Render](https://render.com/docs/outbound-bandwidth) · [WebSockets en Render](https://render.com/docs/websocket) · [TLS en Render](https://render.com/docs/tls) · [Cloudflare TURN](https://developers.cloudflare.com/realtime/turn/faq/) · [Metered TURN](https://www.metered.ca/pricing/) · [Propagación de Metered](https://www.metered.ca/docs/turn-rest-api/post-create-credential/) · [coturn](https://github.com/coturn/coturn)
+
+El video directo no consume la cuota de datos de Render. Cuando se usa TURN, el relay incurre en su propio tráfico. A 4 Mb/s, una hora de video equivale a unos 1.8 GB por dirección de transferencia, antes de sumar protocolos y audio.
+
+## TURN opcional
+
+El backend admite coturn o un relay compatible con credenciales TURN REST derivadas de un secreto compartido. La configuración predeterminada solo contiene STUN. Para cambiarla, necesitas un relay ya autorizado y accesible desde ambas redes.
+
+1. Configura el relay con `use-auth-secret` y `static-auth-secret`, un dominio o dirección alcanzable y un rango de puertos de relay adecuado. Habilita las variantes UDP y TLS que puedas ofrecer. Los ajustes del relay y su cortafuegos quedan fuera del Web Service de Render.
+2. Añade `TURN_URLS` con URLs separadas por coma y `TURN_SHARED_SECRET` en el entorno del backend. El secreto debe tener al menos 32 caracteres. Los valores permanentes viven solo en el backend y el relay.
+3. Cuando ambos participantes están conectados y la sala está en directo, `/api/ice` emite usuarios y contraseñas temporales de hasta 30 minutos, limitados por el fin de la sala. La aplicación renueva las credenciales con un reinicio ICE antes de su caducidad cuando queda tiempo en la sala. ICE puede elegir TURN si no encuentra una ruta directa útil.
+4. Verifica la ruta **TURN** desde dos redes que no puedan conectar directamente. Aplica el límite de uso en el relay, ya que la creación de salas se ofrece en la URL pública. Los cambios de configuración TURN se aplican al reiniciar la aplicación.
+
+Cloudflare y Metered se incluyen para evaluar disponibilidad y cuotas. Sus APIs de emisión de credenciales son propias y requieren una integración con el proveedor. Para conservar $0 sin un servicio facturable, habilita únicamente un coturn existente cuya capacidad y costos ya estén autorizados. [Autenticación de coturn](https://github.com/coturn/coturn/wiki/turnserver) · [Credenciales temporales de Cloudflare](https://developers.cloudflare.com/realtime/turn/generate-credentials/)

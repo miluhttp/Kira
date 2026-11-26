@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { io } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
+import { createWatchServer } from '../backend/server.ts';
+import { defaultIce } from '../backend/ice.ts';
+import type { ClientEvents, ServerEvents, Session, Snapshot } from '../shared/contracts.ts';
+
+type Client = Socket<ServerEvents, ClientEvents>;
+let app: ReturnType<typeof createWatchServer>;
+let origin: string;
+let clients: Client[];
+let now: number;
+
+beforeEach(async () => {
+  now = Date.now();
+  app = createWatchServer({
+    now: () => now, allowLoopback: true,
+    ice: { ...defaultIce, turnUrls: ['turn:relay.example:3478'], turnSecret: 'test-secret-of-at-least-32-characters' },
+  });
+  const address = await app.listen(0, '127.0.0.1');
+  origin = 'http://127.0.0.1:' + address.port;
+  clients = [];
+});
+
+afterEach(async () => {
+  clients.forEach((client) => client.disconnect());
+  await app.close();
+});
+
+async function post(path: string, body: object, headers: Record<string, string> = {}) {
+  return fetch(origin + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+async function create() {
+  const response = await post('/api/rooms', {});
+  expect(response.status).toBe(201);
+  return await response.json() as Session & { code: string; codeExpiresAt: number };
+}
+
+async function join(roomId: string, code: string) {
+  return post('/api/rooms/' + roomId + '/join', { code });
+}
+
+function connect(token: string, source = origin) {
+  const socket: Client = io(origin, {
+    transports: ['websocket'], forceNew: true, reconnection: false,
+    autoConnect: false, auth: { token }, extraHeaders: { Origin: source },
+  });
+  clients.push(socket);
+  return socket;
+}
+
+function nextState(socket: Client, matches: (state: Snapshot) => boolean) {
+  return new Promise<Snapshot>((resolve) => {
+    const receive = (state: Snapshot) => {
+      if (!matches(state)) return;
+      socket.off('room:state', receive);
+      resolve(state);
+    };
+    socket.on('room:state', receive);
+  });
+}
+
+function enter(socket: Client) {
+  const state = new Promise<Snapshot>((resolve, reject) => {
+    socket.once('room:state', resolve);
+    socket.once('connect_error', reject);
+  });
+  socket.connect();
+  return state;
+}
+
+async function pair() {
+  const room = await create();
+  const host = connect(room.token);
+  await enter(host);
+  const response = await join(room.roomId, room.code);
+  expect(response.status).toBe(201);
+  const guestSession = await response.json() as Session;
+  const guest = connect(guestSession.token);
+  await enter(guest);
+  return { room, host, guest, guestSession };
+}
+
+describe('salas y señalización', () => {
+  it('crea la sala, valida el acceso y la cierra de forma definitiva', async () => {
+    const room = await create();
+    expect(await (await join(room.roomId, 'ZZZZ-ZZZZ')).json()).toEqual({ error: 'invalid_code' });
+    const host = connect(room.token);
+    await enter(host);
+    const response = await join(room.roomId, room.code);
+    expect(response.status).toBe(201);
+    const guest = connect((await response.json() as Session).token);
+    const state = await enter(guest);
+    expect(state.guestOnline).toBe(true);
+    expect((await join(room.roomId, room.code)).status).toBe(409);
+    const ended = new Promise((resolve) => guest.once('room:ended', resolve));
+    expect(await host.timeout(1000).emitWithAck('room:close')).toEqual({ ok: true });
+    expect(await ended).toBe('closed');
+    expect((await join(room.roomId, room.code)).status).toBe(404);
+  });
+
+  it('caduca el código y las sesiones aunque exista un socket abierto', async () => {
+    const room = await create();
+    const host = connect(room.token);
+    const state = await enter(host);
+    now = room.codeExpiresAt + 1;
+    expect(await (await join(room.roomId, room.code)).json()).toEqual({ error: 'code_expired' });
+    const expired = new Promise((resolve) => host.once('room:ended', resolve));
+    now = state.expiresAt + 1;
+    app.sweep();
+    expect(await expired).toBe('expired');
+    await expect(enter(connect(room.token))).rejects.toThrow('session_expired');
+  });
+
+  it('limita intentos por IP y protege también una sala concreta', async () => {
+    const room = await create();
+    await enter(connect(room.token));
+    for (let attempt = 0; attempt < 6; attempt++) {
+      expect((await join(room.roomId, 'ZZZZ-ZZZZ')).status).toBe(403);
+    }
+    const limited = await join(room.roomId, room.code);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+    now += 10 * 60_000 + 1;
+    expect((await join(room.roomId, room.code)).status).toBe(201);
+  });
+
+  it('rechaza orígenes ajenos, sesiones falsas y permisos de anfitrión desde el invitado', async () => {
+    const { guest } = await pair();
+    expect((await post('/api/rooms', {}, { Origin: 'https://example.org' })).status).toBe(403);
+    await expect(enter(connect('a'.repeat(43), 'https://example.org'))).rejects.toThrow();
+    await expect(enter(connect('a'.repeat(43)))).rejects.toThrow('session_expired');
+    expect(await guest.timeout(1000).emitWithAck('room:close')).toEqual({ ok: false, error: 'forbidden' });
+    expect(await guest.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: false, error: 'forbidden' });
+  });
+
+  it('intercambia SDP e ICE solo dentro de la generación y sala autorizadas', async () => {
+    const { host, guest } = await pair();
+    const other = connect((await create()).token);
+    await enter(other);
+    let leaked = false;
+    other.on('signal', () => { leaked = true; });
+    const live = new Promise<Snapshot>((resolve) => guest.once('room:state', resolve));
+    expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
+    const { generation } = await live;
+    const offer = { generation, kind: 'offer' as const, sdp: 'v=0\r\n' };
+    const received = new Promise((resolve) => guest.once('signal', resolve));
+    expect(await host.timeout(1000).emitWithAck('signal', offer)).toEqual({ ok: true });
+    expect(await received).toEqual(offer);
+    const answer = { ...offer, kind: 'answer' as const };
+    const answered = new Promise((resolve) => host.once('signal', resolve));
+    expect(await guest.timeout(1000).emitWithAck('signal', answer)).toEqual({ ok: true });
+    expect(await answered).toEqual(answer);
+    const ice = { generation, kind: 'ice' as const, candidate: { candidate: 'candidate:1', sdpMid: '0' } };
+    const candidate = new Promise((resolve) => guest.once('signal', resolve));
+    expect(await host.timeout(1000).emitWithAck('signal', ice)).toEqual({ ok: true });
+    expect(await candidate).toEqual(ice);
+    expect(await guest.timeout(1000).emitWithAck('signal', offer)).toEqual({ ok: false, error: 'forbidden' });
+    expect(await host.timeout(1000).emitWithAck('signal', { ...offer, generation: generation - 1 })).toEqual({ ok: false, error: 'stale' });
+    expect(leaked).toBe(false);
+  });
+
+  it('recupera la reserva, cambia la generación y revoca la sesión al expulsar', async () => {
+    const { room, host, guest, guestSession } = await pair();
+    const offline = nextState(host, (state) => !state.guestOnline);
+    guest.disconnect();
+    const before = await offline;
+    expect(before.guestReserved).toBe(true);
+    expect(before.guestOnline).toBe(false);
+    const returning = connect(guestSession.token);
+    const restored = await enter(returning);
+    expect(restored.guestOnline).toBe(true);
+    expect(restored.generation).toBeGreaterThan(before.generation);
+    const kicked = new Promise((resolve) => returning.once('room:ended', resolve));
+    const response = await host.timeout(1000).emitWithAck('guest:kick');
+    expect(response).toMatchObject({ ok: true, data: { code: expect.any(String) } });
+    expect(await kicked).toBe('kicked');
+    await expect(enter(connect(guestSession.token))).rejects.toThrow('session_expired');
+    expect((await join(guestSession.roomId, room.code)).status).toBe(403);
+    expect((await join(guestSession.roomId, response.data.code)).status).toBe(201);
+  });
+
+  it('libera la plaza después de la gracia y autentica la configuración ICE', async () => {
+    const { room, host, guest } = await pair();
+    const offline = nextState(host, (state) => !state.guestOnline);
+    guest.disconnect();
+    await offline;
+    now += 90_001;
+    app.sweep();
+    expect((await join(room.roomId, room.code)).status).toBe(201);
+    expect((await fetch(origin + '/api/ice')).status).toBe(401);
+    const ice = await fetch(origin + '/api/ice', { headers: { Authorization: 'Bearer ' + room.token } });
+    expect(ice.status).toBe(200);
+    expect(ice.headers.get('cache-control')).toBe('no-store');
+    expect(await ice.json()).toEqual({ iceServers: [{ urls: expect.stringContaining('stun:') }], expiresAt: null });
+  });
+
+  it('reserva las credenciales de retransmisión para una pareja conectada y en directo', async () => {
+    const { room, host, guestSession } = await pair();
+    const load = async (token: string) => {
+      const response = await fetch(origin + '/api/ice', { headers: { Authorization: 'Bearer ' + token } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await load(room.token)).toMatchObject({ expiresAt: null });
+    expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
+    expect(await load(guestSession.token)).toMatchObject({
+      expiresAt: expect.any(Number),
+      iceServers: expect.arrayContaining([{ urls: ['turn:relay.example:3478'], username: expect.any(String), credential: expect.any(String) }]),
+    });
+    expect(await host.timeout(1000).emitWithAck('stream:set', false)).toEqual({ ok: true });
+    expect(await load(room.token)).toMatchObject({ expiresAt: null });
+  });
+});
