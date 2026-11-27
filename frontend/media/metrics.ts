@@ -21,6 +21,7 @@ interface Report {
   frameHeight?: number;
   selectedCandidatePairId?: string;
   currentRoundTripTime?: number;
+  availableOutgoingBitrate?: number;
   localCandidateId?: string;
   remoteCandidateId?: string;
   candidateType?: string;
@@ -67,5 +68,5 @@ export function readMetrics(report: Report[], host: boolean, previous = new Map<
   const total = host ? packets : packets + lost;
   if (total > 0) metrics.loss = Math.min(100, 100 * lost / total);
   if (metrics.bitrate !== null) metrics.bitrate = Math.round(metrics.bitrate);
-  return { metrics, samples };
+  return { metrics, samples, availableOutgoingBitrate: pair?.availableOutgoingBitrate ?? null };
 }

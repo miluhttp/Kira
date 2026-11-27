@@ -35,6 +35,10 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   const [ended, setEnded] = useState<SessionEnd | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [videoSaving, setVideoSaving] = useState(false);
+  const [videoLight, setVideoLight] = useState(false);
+  const [relayAvailable, setRelayAvailable] = useState<boolean | null>(null);
+  const videoSavingRef = useRef(false);
   const socketRef = useRef<WatchSocket | null>(null);
   const peerRef = useRef<MediaPeer | null>(null);
   const source = useRef<MediaStream | null>(null);
@@ -63,6 +67,8 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       setRemote(null);
       setMetrics(null);
       setPeerState('connecting');
+      setVideoLight(false);
+      setRelayAvailable(null);
     }
 
     function finish(reason: SessionEnd) {
@@ -92,15 +98,23 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       if (generation === state.generation) return;
       clearPeer();
       generation = state.generation;
+      const loadIce = roomIce(token);
       peerRef.current = new MediaPeer({
-        role, generation, ice: roomIce(token), source: source.current,
+        role, generation, source: source.current, videoSaving: videoSavingRef.current,
+        ice: async (refresh) => {
+          const config = await loadIce(refresh);
+          if (generation === state.generation) {
+            setRelayAvailable(config.iceServers.some((server) => [server.urls].flat().some((url) => /^turns?:/.test(url))));
+          }
+          return config;
+        },
         send: (signal) => {
           if (socket.connected) socket.timeout(5000).emit('signal', signal, () => {});
         },
         refresh: () => {
           if (socket.connected) socket.timeout(5000).emit('stream:refresh', () => {});
         },
-        state: setPeerState, receive: setRemote, metrics: setMetrics,
+        state: setPeerState, receive: setRemote, metrics: setMetrics, videoLight: setVideoLight,
       });
     });
     socket.on('signal', (signal) => peerRef.current?.accept(signal));
@@ -218,5 +232,11 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   return {
     invitation, snapshot, socketState, peerState, local, remote, metrics, failure, notice, ended,
     capturing, busy, share, stop, action, retry: () => peerRef.current?.restart(true),
+    videoSaving, videoLight, relayAvailable,
+    toggleVideoSaving() {
+      videoSavingRef.current = !videoSavingRef.current;
+      setVideoSaving(videoSavingRef.current);
+      peerRef.current?.setVideoSaving(videoSavingRef.current);
+    },
   };
 }

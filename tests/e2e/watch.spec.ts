@@ -162,6 +162,14 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
     await expect(guest.locator('dl')).toContainText(/\d+ × \d+/);
     await expect(guest.locator('dl')).toContainText(/\d+ kb\/s/);
     await expect.poll(() => frameColor(guest)).toBe('green');
+    const saving = page.getByRole('button', { name: 'Video ligero' });
+    await saving.click();
+    await expect(saving).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => page.evaluate(() => {
+      const sender = window.watchPeers.at(-1)?.getSenders().find((entry) => entry.track?.kind === 'video');
+      return sender?.getParameters().encodings[0]?.maxBitrate;
+    })).toBe(450_000);
+    await expectAv(guest, page);
     await guest.getByRole('button', { name: 'Activar audio' }).click();
     await expect(guest.getByRole('button', { name: 'Silenciar audio' })).toBeVisible();
     await guest.getByRole('slider', { name: 'Volumen' }).focus();

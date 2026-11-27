@@ -57,6 +57,7 @@ if (vite) {
 
 const address = await service.listen(port, publicOrigin ? '0.0.0.0' : '127.0.0.1');
 console.info('Watch Together disponible en ' + (publicOrigin ?? 'http://127.0.0.1:' + address.port));
+console.info(xirsys ? 'TURN configurado con Xirsys.' : turnSecret ? 'TURN configurado con secreto compartido.' : 'TURN desactivado.');
 async function shutdown() {
   if (vite) await vite.close();
   await service.close();

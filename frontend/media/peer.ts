@@ -2,18 +2,21 @@ import type { IceConfig, Session, Signal } from '../../shared/contracts.ts';
 import { RemoteCandidates } from './candidates.ts';
 import { readMetrics } from './metrics.ts';
 import type { Metrics } from './metrics.ts';
+import { BandwidthMonitor, videoEncoding } from './quality.ts';
 
 type PeerState = 'connecting' | 'connected' | 'recovering' | 'failed';
 interface Options {
   role: Session['role'];
   generation: number;
   source: MediaStream | null;
+  videoSaving: boolean;
   ice: (refresh?: boolean) => Promise<IceConfig>;
   send: (signal: Signal) => void;
   refresh: () => void;
   state: (status: PeerState) => void;
   receive: (stream: MediaStream) => void;
   metrics: (metrics: Metrics) => void;
+  videoLight: (light: boolean) => void;
 }
 
 export class MediaPeer {
@@ -32,9 +35,14 @@ export class MediaPeer {
   private audio?: RTCRtpSender;
   private received = new MediaStream();
   private pendingSignals = 0;
+  private bandwidth = new BandwidthMonitor();
+  private videoSaving: boolean;
+  private automaticLight = false;
+  private appliedLight = false;
 
   constructor(private readonly options: Options) {
     this.source = options.source;
+    this.videoSaving = options.videoSaving;
     options.state('connecting');
     this.schedule(() => this.initialize());
   }
@@ -63,10 +71,13 @@ export class MediaPeer {
     };
     this.monitor(pc);
     if (options.role === 'host') {
+      this.appliedLight = this.videoSaving;
+      const settings = this.source?.getVideoTracks()[0]?.getSettings() ?? {};
       this.video = pc.addTransceiver('video', {
         direction: 'sendonly',
-        sendEncodings: [{ maxBitrate: 4_500_000, maxFramerate: 30 }],
+        sendEncodings: [videoEncoding(settings, this.appliedLight)],
       }).sender;
+      options.videoLight(this.appliedLight);
       this.audio = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
       await this.applySource();
       this.scheduleCredentialRefresh(config);
@@ -96,11 +107,34 @@ export class MediaPeer {
     this.schedule(async () => {
       try {
         await this.applySource();
+        await this.applyVideoQuality();
       } catch {
         // A replacement can exceed the negotiated codec envelope on some browsers.
         this.options.refresh();
       }
     });
+  }
+
+  setVideoSaving(value: boolean) {
+    this.videoSaving = value;
+    this.schedule(() => this.applyVideoQuality());
+  }
+
+  private async applyVideoQuality() {
+    const video = this.video;
+    if (!video?.track) return;
+    const parameters = video.getParameters();
+    const encoding = parameters.encodings[0];
+    if (!encoding) return;
+    const light = this.videoSaving || this.automaticLight;
+    Object.assign(encoding, videoEncoding(video.track.getSettings(), light));
+    try {
+      await video.setParameters(parameters);
+      this.appliedLight = light;
+      if (!this.closed) this.options.videoLight(light);
+    } catch {
+      // Keep transmitting if the browser cannot change encoding parameters in place.
+    }
   }
 
   private async offer(restart = false) {
@@ -226,9 +260,13 @@ export class MediaPeer {
       try {
         const report = await pc.getStats();
         if (this.closed) return;
-        const { metrics, samples } = readMetrics([...report.values()], this.options.role === 'host', previous);
+        const { metrics, samples, availableOutgoingBitrate } = readMetrics([...report.values()], this.options.role === 'host', previous);
         previous = samples;
         this.options.metrics(metrics);
+        if (this.video && pc.connectionState === 'connected') {
+          this.automaticLight = this.bandwidth.observe({ available: availableOutgoingBitrate, loss: metrics.loss });
+          if (this.appliedLight !== (this.videoSaving || this.automaticLight)) this.schedule(() => this.applyVideoQuality());
+        }
       } catch {
         // The browser may stop exposing statistics as the transport closes.
       } finally {

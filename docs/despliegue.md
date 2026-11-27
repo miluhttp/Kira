@@ -38,6 +38,8 @@ La configuración predeterminada intenta una conexión directa con STUN. Si el i
 
 El servidor pide credenciales temporales a Xirsys cuando ambos participantes están conectados y la transmisión está activa. El navegador conserva la ruta directa si puede usarla. Si la API falla, la aplicación vuelve a intentar STUN. Los logs de Render indican si Xirsys no entregó credenciales. Para sesiones largas, ten en cuenta que el video puede agotar pronto la cuota gratuita cuando todo el tráfico usa el relay. [Panel de Xirsys](https://docs.xirsys.com/dashboard) · [API de credenciales temporales](https://docs.xirsys.com/api/turn) · [Tope del plan gratuito](https://xirsys.com/pricing)
 
+Después del despliegue, busca **TURN configurado con Xirsys** en **Logs**. Si aparece **TURN desactivado**, revisa las variables del servicio y vuelve a desplegar. Si durante una prueba aparece **Xirsys no proporcionó credenciales TURN**, comprueba el código HTTP que figura en esa línea y usa **Connect → Test Connection** en Xirsys. Mantén los secretos en el panel de Render.
+
 ### Configurar coturn
 
 El backend admite coturn o un relay compatible con credenciales TURN REST derivadas de un secreto compartido. Necesitas un relay ya autorizado y accesible desde ambas redes.

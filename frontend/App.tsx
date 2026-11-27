@@ -195,10 +195,15 @@ function Room({ session, initialInvitation, exit }: { session: Session; initialI
               <MonitorUp size={18} />{room.capturing ? 'Seleccionando…' : room.local ? 'Cambiar pestaña' : 'Compartir pestaña'}
             </button>
             {room.local && <button className="button secondary" disabled={room.capturing} onClick={room.stop}><Square size={15} /> Detener transmisión</button>}
+            {room.local && <button className="button secondary" type="button" aria-pressed={room.videoSaving} onClick={room.toggleVideoSaving}>Video ligero</button>}
           </div>}
+          {host && room.videoLight && !room.videoSaving && <p className="room-message" role="status">La calidad del video bajó para sostener la conexión.</p>}
           {room.failure && <p className="form-error room-message" role="alert">{room.failure}</p>}
           {room.notice && <p className="room-message" role="status">{room.notice}</p>}
-          {room.peerState === 'failed' && <p className="room-message" role="status">No se pudo establecer el enlace de video. <button className="text-button" onClick={room.retry}>Reintentar</button></p>}
+          {room.peerState === 'failed' && <p className="room-message" role="status">
+            {room.relayAvailable === false ? 'La ruta directa falló y el servidor no entregó una ruta de respaldo TURN.' : 'No se pudo conectar el audio y el video.'}{' '}
+            <button className="text-button" onClick={room.retry}>Reintentar</button>
+          </p>}
           <section className="quality" aria-labelledby="quality-title">
             <div className="section-title"><AudioLines size={17} /><h2 id="quality-title">Calidad de conexión</h2></div>
             <dl>

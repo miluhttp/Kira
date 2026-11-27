@@ -28,23 +28,27 @@ export async function requestIceConfig(options: IceOptions, now: number, roomExp
   if (!options.xirsys || ttl < 1) return base;
 
   const { ident, secret, channel } = options.xirsys;
+  const unavailable = (detail: string) => {
+    console.warn('Xirsys no proporcionó credenciales TURN (' + detail + ').');
+    return base;
+  };
   try {
     const url = 'https://global.xirsys.net/_turn/' + encodeURIComponent(channel) + '?webrtc=1&expire=' + ttl;
     const response = await fetch(url, {
       method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(4500),
       headers: { Authorization: 'Basic ' + Buffer.from(ident + ':' + secret).toString('base64') },
     });
-    if (!response.ok) throw new Error('TURN request failed');
-    const parsed = xirsysResponse.parse(await response.json());
+    if (!response.ok) return unavailable('HTTP ' + response.status);
+    const parsed = xirsysResponse.safeParse(await response.json());
+    if (!parsed.success) return unavailable('respuesta inesperada de la API');
     const relay: IceConfig['iceServers'] = [];
-    for (const { urls, username, credential } of parsed.v.iceServers) {
+    for (const { urls, username, credential } of parsed.data.v.iceServers) {
       const turnUrls = [urls].flat().filter((entry) => /^turns?:[^\s]+$/.test(entry));
       if (turnUrls.length && username && credential) relay.push({ urls: turnUrls, username, credential });
     }
-    if (!relay.length) throw new Error('TURN credentials missing');
+    if (!relay.length) return unavailable('la API no devolvió un relay utilizable');
     return { iceServers: [...base.iceServers, ...relay], expiresAt: now + ttl * 1000 };
   } catch {
-    console.warn('Xirsys no proporcionó credenciales TURN. Comprueba la configuración y la cuota del proveedor.');
-    return base;
+    return unavailable('error al consultar la API');
   }
 }

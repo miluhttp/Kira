@@ -2,6 +2,29 @@ import { describe, expect, it, vi } from 'vitest';
 import { captureTab, stopStream } from '../frontend/media/capture.ts';
 import { RemoteCandidates } from '../frontend/media/candidates.ts';
 import { readMetrics } from '../frontend/media/metrics.ts';
+import { BandwidthMonitor, videoEncoding } from '../frontend/media/quality.ts';
+
+describe('video para conexiones débiles', () => {
+  it('reduce el video tras tres muestras malas y espera ocho muestras buenas para recuperarlo', () => {
+    const monitor = new BandwidthMonitor();
+    const weak = { available: 550_000, loss: 9 };
+    const strong = { available: 1_400_000, loss: 1 };
+    expect(monitor.observe(weak)).toBe(false);
+    expect(monitor.observe(weak)).toBe(false);
+    expect(monitor.observe(strong)).toBe(false);
+    for (let sample = 0; sample < 3; sample++) monitor.observe(weak);
+    expect(monitor.observe({ available: null, loss: null })).toBe(true);
+    for (let sample = 0; sample < 7; sample++) expect(monitor.observe(strong)).toBe(true);
+    expect(monitor.observe(strong)).toBe(false);
+  });
+
+  it('limita el modo ligero a 360p y ajusta la escala a la fuente', () => {
+    expect(videoEncoding({ width: 1920, height: 1080 }, true)).toEqual({ maxBitrate: 450_000, maxFramerate: 15, scaleResolutionDownBy: 3 });
+    expect(videoEncoding({ width: 480, height: 270 }, true).scaleResolutionDownBy).toBe(1);
+    expect(videoEncoding({ width: 1080, height: 1920 }, true).scaleResolutionDownBy).toBeCloseTo(1920 / 360);
+    expect(videoEncoding({}, false)).toEqual({ maxBitrate: 4_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 });
+  });
+});
 
 function fakeCapture(surface: string) {
   const video = {
