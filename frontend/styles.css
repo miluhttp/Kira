@@ -163,10 +163,10 @@ a { color: var(--accent); }
 .video-status.active .status-dot { background: #f09abb; box-shadow: 0 0 12px #f09abb48; }
 .status-dot.guest-online { background: var(--green); }
 .volume { width: clamp(45px, 11vw, 110px); accent-color: var(--accent); }
-.player:fullscreen, .player-expanded { display: flex; flex-direction: column; border: 0; border-radius: 0; width: 100%; height: 100%; }
+.player:is(:fullscreen, .player-expanded) { display: flex; flex-direction: column; border: 0; border-radius: 0; width: 100%; height: 100%; }
 .player-expanded { position: fixed; inset: 0; z-index: 5; }
-.player:fullscreen .video-frame, .player-expanded .video-frame { flex: 1; min-height: 0; }
-.player:fullscreen .player-controls, .player-expanded .player-controls { padding-bottom: env(safe-area-inset-bottom); }
+.player:is(:fullscreen, .player-expanded) .video-frame { flex: 1; min-height: 0; }
+.player:is(:fullscreen, .player-expanded) .player-controls { padding-bottom: env(safe-area-inset-bottom); }
 .icon-button {
   display: grid; place-items: center; flex: none; width: 41px; min-height: 40px; padding: 0;
   border: 1px solid transparent; border-radius: 8px; color: var(--soft); background: transparent;

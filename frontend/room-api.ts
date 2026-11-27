@@ -17,15 +17,21 @@ export const messages: Record<ErrorCode, string> = {
 };
 
 export function errorMessage(error: unknown) {
-  if (error instanceof Error && Object.hasOwn(messages, error.message)) return messages[error.message as ErrorCode];
+  if (error instanceof Error && Object.prototype.hasOwnProperty.call(messages, error.message)) return messages[error.message as ErrorCode];
   return 'No pudimos conectarnos con el servicio. Comprueba tu conexión e inténtalo otra vez.';
 }
 
-async function request<T>(path: string, schema: z.ZodType<T>, init: RequestInit) {
-  const response = await fetch(path, { ...init, signal: AbortSignal.timeout(8000), cache: 'no-store' });
-  const body: unknown = await response.json();
-  if (!response.ok) throw new Error(z.object({ error: z.string() }).safeParse(body).data?.error ?? 'internal');
-  return schema.parse(body);
+async function request<T>(path: string, schema: z.ZodType<T>, init: RequestInit, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(path, { ...init, signal: controller.signal, cache: 'no-store' });
+    const body: unknown = await response.json();
+    if (!response.ok) throw new Error(z.object({ error: z.string() }).safeParse(body).data?.error ?? 'internal');
+    return schema.parse(body);
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 const json = (body: object): RequestInit => ({
@@ -41,7 +47,8 @@ export function roomIce(token: string) {
   return (refresh = false) => {
     if (!cached || refresh || (expiry !== null && expiry - Date.now() <= 120_000)) {
       expiry = null;
-      cached = request('/api/ice', iceConfigSchema, { headers: { Authorization: 'Bearer ' + token } }).then((config) => {
+      // Weak mobile links answer slowly; the peer does not wait for this request to negotiate.
+      cached = request('/api/ice', iceConfigSchema, { headers: { Authorization: 'Bearer ' + token } }, 15_000).then((config) => {
         expiry = config.expiresAt;
         return config;
       }).catch((error) => {
@@ -73,5 +80,21 @@ export function rememberSession(session: Session) {
 }
 
 export function forgetSession(id: string) {
-  try { sessionStorage.removeItem(storageKey(id)); } catch { /* Storage can be blocked. */ }
+  try {
+    sessionStorage.removeItem(storageKey(id));
+    sessionStorage.removeItem(weakLinkKey(id));
+  } catch { /* Storage can be blocked. */ }
+}
+
+const weakLinkKey = (id: string) => storageKey(id) + ':weak';
+
+export function restoreWeakLink(id: string) {
+  try { return sessionStorage.getItem(weakLinkKey(id)) === '1'; } catch { return false; }
+}
+
+export function rememberWeakLink(id: string, weak: boolean) {
+  try {
+    if (weak) sessionStorage.setItem(weakLinkKey(id), '1');
+    else sessionStorage.removeItem(weakLinkKey(id));
+  } catch { /* The mode still applies to this page when storage is blocked. */ }
 }

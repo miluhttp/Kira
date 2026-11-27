@@ -2,33 +2,56 @@ import { describe, expect, it, vi } from 'vitest';
 import { captureTab, stopStream } from '../frontend/media/capture.ts';
 import { RemoteCandidates } from '../frontend/media/candidates.ts';
 import { readMetrics } from '../frontend/media/metrics.ts';
-import { BandwidthMonitor, videoEncoding } from '../frontend/media/quality.ts';
+import { BandwidthMonitor, effectiveQuality, videoEncoding } from '../frontend/media/quality.ts';
 
 describe('video para conexiones débiles', () => {
   it('reduce el video tras tres muestras malas y espera ocho muestras buenas para recuperarlo', () => {
     const monitor = new BandwidthMonitor();
     const weak = { available: 550_000, loss: 9 };
     const strong = { available: 1_400_000, loss: 1 };
-    expect(monitor.observe(weak)).toBe(false);
-    expect(monitor.observe(weak)).toBe(false);
-    expect(monitor.observe(strong)).toBe(false);
+    expect(monitor.observe(weak)).toBe('normal');
+    expect(monitor.observe(weak)).toBe('normal');
+    expect(monitor.observe(strong)).toBe('normal');
     for (let sample = 0; sample < 3; sample++) monitor.observe(weak);
-    expect(monitor.observe({ available: null, loss: null })).toBe(true);
-    for (let sample = 0; sample < 7; sample++) expect(monitor.observe(strong)).toBe(true);
-    expect(monitor.observe(strong)).toBe(false);
+    expect(monitor.observe({ available: null, loss: null })).toBe('light');
+    for (let sample = 0; sample < 7; sample++) expect(monitor.observe(strong)).toBe('light');
+    expect(monitor.observe(strong)).toBe('normal');
+  });
+
+  it('usa el perfil mínimo cuando la capacidad cae por debajo de 250 kb/s y se recupera por etapas', () => {
+    const monitor = new BandwidthMonitor();
+    const severe = { available: 190_000, loss: 4 };
+    expect(monitor.observe(severe)).toBe('normal');
+    expect(monitor.observe(severe)).toBe('normal');
+    expect(monitor.observe(severe)).toBe('minimum');
+    const recovered = { available: 600_000, loss: 1 };
+    for (let sample = 0; sample < 7; sample++) expect(monitor.observe(recovered)).toBe('minimum');
+    expect(monitor.observe(recovered)).toBe('light');
   });
 
   it('limita el modo ligero a 360p y ajusta la escala a la fuente', () => {
-    expect(videoEncoding({ width: 1920, height: 1080 }, true)).toEqual({ maxBitrate: 450_000, maxFramerate: 15, scaleResolutionDownBy: 3 });
-    expect(videoEncoding({ width: 480, height: 270 }, true).scaleResolutionDownBy).toBe(1);
-    expect(videoEncoding({ width: 1080, height: 1920 }, true).scaleResolutionDownBy).toBeCloseTo(1920 / 360);
-    expect(videoEncoding({}, false)).toEqual({ maxBitrate: 4_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 });
+    expect(videoEncoding({ width: 1920, height: 1080 }, 'light')).toEqual({ maxBitrate: 450_000, maxFramerate: 15, scaleResolutionDownBy: 3 });
+    expect(videoEncoding({ width: 480, height: 270 }, 'light').scaleResolutionDownBy).toBe(1);
+    expect(videoEncoding({ width: 1080, height: 1920 }, 'light').scaleResolutionDownBy).toBeCloseTo(1920 / 360);
+    expect(videoEncoding({}, 'normal')).toEqual({ maxBitrate: 4_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 });
+  });
+
+  it('envía hasta 180p a seis cuadros por segundo con un límite de 120 kb/s', () => {
+    expect(videoEncoding({ width: 1920, height: 1080 }, 'minimum', 5)).toEqual({ maxBitrate: 120_000, maxFramerate: 6, scaleResolutionDownBy: 6 });
+  });
+
+  it('aplica el perfil mínimo cuando el invitado pide conexión débil y conserva la elección más ligera', () => {
+    expect(effectiveQuality('normal', 'normal', false)).toBe('normal');
+    expect(effectiveQuality('normal', 'light', false)).toBe('light');
+    expect(effectiveQuality('light', 'normal', false)).toBe('light');
+    expect(effectiveQuality('normal', 'normal', true)).toBe('minimum');
+    expect(effectiveQuality('light', 'normal', true)).toBe('minimum');
   });
 
   it('reparte el límite normal de video entre los invitados conectados', () => {
-    expect(videoEncoding({}, false, 2).maxBitrate).toBe(2_250_000);
-    expect(videoEncoding({}, false, 5).maxBitrate).toBe(900_000);
-    expect(videoEncoding({}, true, 5).maxBitrate).toBe(450_000);
+    expect(videoEncoding({}, 'normal', 2).maxBitrate).toBe(2_250_000);
+    expect(videoEncoding({}, 'normal', 5).maxBitrate).toBe(900_000);
+    expect(videoEncoding({}, 'light', 5).maxBitrate).toBe(450_000);
   });
 });
 

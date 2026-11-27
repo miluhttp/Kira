@@ -1,8 +1,10 @@
+import { DEFAULT_STUN_URLS } from '../../shared/contracts.ts';
 import type { IceConfig, Session, Signal } from '../../shared/contracts.ts';
 import { RemoteCandidates } from './candidates.ts';
 import { readMetrics } from './metrics.ts';
 import type { Metrics } from './metrics.ts';
-import { BandwidthMonitor, videoEncoding } from './quality.ts';
+import { BandwidthMonitor, effectiveQuality, minimumAudioBitrate, videoEncoding, weakLinkBuffer } from './quality.ts';
+import type { VideoQuality } from './quality.ts';
 
 type PeerState = 'connecting' | 'connected' | 'recovering' | 'failed';
 interface Options {
@@ -10,15 +12,34 @@ interface Options {
   guestId: string;
   generation: number;
   source: MediaStream | null;
-  videoSaving: boolean;
+  preferredQuality: VideoQuality;
   viewerCount: number;
+  /** Guest: it asked for the weak connection mode. Host: that guest asked for it earlier. */
+  weakLink: boolean;
   ice: (refresh?: boolean) => Promise<IceConfig>;
   send: (signal: Signal) => void;
   refresh: () => void;
   state: (status: PeerState) => void;
   receive: (stream: MediaStream) => void;
   metrics: (metrics: Metrics) => void;
-  videoLight: (light: boolean) => void;
+  videoQuality: (quality: VideoQuality) => void;
+  weakLinkChanged?: (weak: boolean) => void;
+}
+
+const fallbackIce: IceConfig = { iceServers: DEFAULT_STUN_URLS.map((urls) => ({ urls })), expiresAt: null };
+
+/** Resolves with null instead of waiting longer than `ms` or failing. */
+function within<T>(promise: Promise<T>, ms: number) {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
 }
 
 export class MediaPeer {
@@ -38,22 +59,34 @@ export class MediaPeer {
   private received = new MediaStream();
   private pendingSignals = 0;
   private bandwidth = new BandwidthMonitor();
-  private videoSaving: boolean;
+  private preferredQuality: VideoQuality;
   private viewerCount: number;
-  private automaticLight = false;
-  private appliedLight = false;
+  private weakLink: boolean;
+  private automaticQuality: VideoQuality = 'normal';
+  private appliedQuality: VideoQuality = 'normal';
 
   constructor(private readonly options: Options) {
     this.source = options.source;
-    this.videoSaving = options.videoSaving;
+    this.preferredQuality = options.preferredQuality;
     this.viewerCount = options.viewerCount;
+    this.weakLink = options.weakLink;
     options.state('connecting');
     this.schedule(() => this.initialize());
   }
 
+  private targetQuality() {
+    return effectiveQuality(this.preferredQuality, this.automaticQuality, this.weakLink);
+  }
+
+  /** After a few failed attempts the interface offers a manual retry while the automatic ones continue. */
+  private troubled(): PeerState {
+    return this.retries > 3 ? 'failed' : 'recovering';
+  }
+
   private async initialize() {
     const options = this.options;
-    const config = await options.ice();
+    // A weak link may not complete this request; the connection still starts with public STUN.
+    const config = await options.ice().catch(() => fallbackIce);
     if (this.closed) return;
     const pc = new RTCPeerConnection({ iceServers: config.iceServers, bundlePolicy: 'max-bundle' });
     this.connection = pc;
@@ -71,23 +104,26 @@ export class MediaPeer {
     pc.ontrack = ({ track }) => {
       if (this.closed) return;
       this.received.addTrack(track);
+      this.applyBuffer();
       options.receive(this.received);
     };
     this.monitor(pc);
     if (options.role === 'host') {
-      this.appliedLight = this.videoSaving;
+      this.appliedQuality = this.targetQuality();
       const settings = this.source?.getVideoTracks()[0]?.getSettings() ?? {};
       this.video = pc.addTransceiver('video', {
         direction: 'sendonly',
-        sendEncodings: [videoEncoding(settings, this.appliedLight, this.viewerCount)],
+        sendEncodings: [videoEncoding(settings, this.appliedQuality, this.viewerCount)],
       }).sender;
-      options.videoLight(this.appliedLight);
-      this.audio = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+      options.videoQuality(this.appliedQuality);
+      this.audio = pc.addTransceiver('audio', {
+        direction: 'sendonly', sendEncodings: this.appliedQuality === 'minimum' ? [{ maxBitrate: minimumAudioBitrate }] : undefined,
+      }).sender;
       await this.applySource();
       this.scheduleCredentialRefresh(config);
       await this.offer();
     }
-    this.armRetry(15_000);
+    this.armRetry(25_000);
   }
 
   private schedule(action: () => Promise<void>) {
@@ -95,7 +131,7 @@ export class MediaPeer {
       if (!this.closed) await action();
     }).catch(() => {
       if (!this.closed) {
-        this.options.state('recovering');
+        this.options.state(this.troubled());
         this.armRetry(1500);
       }
     });
@@ -119,8 +155,8 @@ export class MediaPeer {
     });
   }
 
-  setVideoSaving(value: boolean) {
-    this.videoSaving = value;
+  setPreferredQuality(value: VideoQuality) {
+    this.preferredQuality = value;
     this.schedule(() => this.applyVideoQuality());
   }
 
@@ -130,21 +166,55 @@ export class MediaPeer {
     this.schedule(() => this.applyVideoQuality());
   }
 
+  /** Guest: asks the host for the minimum profile on this link and holds a larger playout buffer. */
+  setWeakLink(weak: boolean) {
+    if (this.options.role !== 'guest' || this.weakLink === weak) return;
+    this.weakLink = weak;
+    this.applyBuffer();
+    this.sendWeakLink();
+  }
+
+  private sendWeakLink() {
+    if (this.closed) return;
+    this.options.send({ kind: 'quality', guestId: this.options.guestId, generation: this.options.generation, weak: this.weakLink });
+  }
+
+  private applyBuffer() {
+    if (this.options.role !== 'guest' || !this.connection) return;
+    for (const receiver of this.connection.getReceivers()) {
+      if (!('jitterBufferTarget' in receiver)) continue;
+      try {
+        receiver.jitterBufferTarget = this.weakLink ? weakLinkBuffer : null;
+      } catch {
+        // Browsers may reject a target outside their supported range.
+      }
+    }
+  }
+
   private async applyVideoQuality() {
     const video = this.video;
     if (!video?.track) return;
     const parameters = video.getParameters();
     const encoding = parameters.encodings[0];
     if (!encoding) return;
-    const light = this.videoSaving || this.automaticLight;
-    Object.assign(encoding, videoEncoding(video.track.getSettings(), light, this.viewerCount));
+    const quality = this.targetQuality();
+    Object.assign(encoding, videoEncoding(video.track.getSettings(), quality, this.viewerCount));
     try {
       await video.setParameters(parameters);
-      this.appliedLight = light;
-      if (!this.closed) this.options.videoLight(light);
+      this.appliedQuality = quality;
+      if (!this.closed) this.options.videoQuality(quality);
     } catch {
       // Keep transmitting if the browser cannot change encoding parameters in place.
     }
+    const audio = this.audio;
+    if (!audio?.track) return;
+    const audioParameters = audio.getParameters();
+    const audioEncoding = audioParameters.encodings[0];
+    if (!audioEncoding) return;
+    const audioLimit = quality === 'minimum' ? minimumAudioBitrate : undefined;
+    if (audioEncoding.maxBitrate === audioLimit) return;
+    audioEncoding.maxBitrate = audioLimit;
+    await audio.setParameters(audioParameters).catch(() => {});
   }
 
   private async offer(restart = false) {
@@ -172,9 +242,10 @@ export class MediaPeer {
           break;
         case 'offer': {
           if (this.options.role !== 'guest') return;
-          const config = await this.options.ice(this.answered);
+          // Answer promptly even if fresh relay credentials do not arrive; a later restart picks them up.
+          const config = await within(this.options.ice(this.answered), 4000);
           if (this.closed) return;
-          pc.setConfiguration({ ...pc.getConfiguration(), iceServers: config.iceServers });
+          if (config) pc.setConfiguration({ ...pc.getConfiguration(), iceServers: config.iceServers });
           await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
           await this.candidates?.description(signal.sdp);
           await pc.setLocalDescription(await pc.createAnswer());
@@ -182,6 +253,7 @@ export class MediaPeer {
             this.options.send({ kind: 'answer', guestId: this.options.guestId, generation: this.options.generation, sdp: pc.localDescription.sdp });
           }
           this.answered = true;
+          if (this.weakLink) this.sendWeakLink();
           if (pc.connectionState === 'connected') this.checkConnection();
           break;
         }
@@ -194,6 +266,14 @@ export class MediaPeer {
           break;
         case 'restart':
           this.restart();
+          break;
+        case 'quality':
+          if (this.options.role !== 'host') return;
+          if (this.weakLink !== signal.weak) {
+            this.weakLink = signal.weak;
+            this.options.weakLinkChanged?.(signal.weak);
+          }
+          await this.applyVideoQuality();
           break;
       }
     });
@@ -209,11 +289,12 @@ export class MediaPeer {
         break;
       case 'disconnected':
       case 'failed':
-        this.options.state('recovering');
-        this.armRetry(this.connection.connectionState === 'failed' ? 250 : 3000);
+        this.options.state(this.troubled());
+        // A lossy link often recovers from 'disconnected' by itself; restarting ICE too early resets the checks.
+        this.armRetry(this.connection.connectionState === 'failed' ? 250 : 8000);
         break;
       case 'connecting':
-        this.options.state(this.retries ? 'recovering' : 'connecting');
+        this.options.state(this.retries ? this.troubled() : 'connecting');
     }
   }
 
@@ -225,6 +306,11 @@ export class MediaPeer {
     }, delay);
   }
 
+  /** Signaling is back after a blip: repeat the negotiation if its messages may have been lost. */
+  resume() {
+    if (!this.closed && this.connection?.connectionState !== 'connected') this.restart(true);
+  }
+
   restart(manual = false) {
     if (this.closed) return;
     if (!manual && this.options.role === 'host' && Date.now() - this.lastOffer < 1500) {
@@ -232,12 +318,8 @@ export class MediaPeer {
       return;
     }
     if (manual) this.retries = 0;
-    if (this.retries >= 3) {
-      this.options.state('failed');
-      return;
-    }
     this.retries++;
-    this.options.state('recovering');
+    this.options.state(this.troubled());
     this.schedule(async () => {
       if (!this.connection) {
         await this.initialize();
@@ -245,14 +327,17 @@ export class MediaPeer {
       } else if (this.options.role === 'guest') {
         this.sendRestart();
       } else {
-        const config = await this.options.ice(true);
+        const config = await within(this.options.ice(true), 4000);
         if (this.closed) return;
-        this.connection.setConfiguration({ ...this.connection.getConfiguration(), iceServers: config.iceServers });
-        this.scheduleCredentialRefresh(config);
+        if (config) {
+          this.connection.setConfiguration({ ...this.connection.getConfiguration(), iceServers: config.iceServers });
+          this.scheduleCredentialRefresh(config);
+        }
         await this.offer(true);
       }
     });
-    this.armRetry(Math.min(20_000, 8000 * this.retries));
+    // Weak links keep retrying with a growing pause instead of giving up.
+    this.armRetry(Math.min(30_000, 8000 * this.retries));
   }
 
   private sendRestart() {
@@ -279,8 +364,8 @@ export class MediaPeer {
         previous = samples;
         this.options.metrics(metrics);
         if (this.video && pc.connectionState === 'connected') {
-          this.automaticLight = this.bandwidth.observe({ available: availableOutgoingBitrate, loss: metrics.loss });
-          if (this.appliedLight !== (this.videoSaving || this.automaticLight)) this.schedule(() => this.applyVideoQuality());
+          this.automaticQuality = this.bandwidth.observe({ available: availableOutgoingBitrate, loss: metrics.loss });
+          if (this.appliedQuality !== this.targetQuality()) this.schedule(() => this.applyVideoQuality());
         }
       } catch {
         // The browser may stop exposing statistics as the transport closes.

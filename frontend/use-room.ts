@@ -4,14 +4,15 @@ import type { Socket } from 'socket.io-client';
 import type { ClientEvents, EndReason, Invitation, Result, ServerEvents, Session, Snapshot } from '../shared/contracts.ts';
 import { captureError, captureTab, stopStream } from './media/capture.ts';
 import type { Metrics } from './media/metrics.ts';
+import type { VideoQuality } from './media/quality.ts';
 import { MediaPeer } from './media/peer.ts';
 import type { PeerState } from './media/peer.ts';
-import { errorMessage, forgetSession, messages, roomIce } from './room-api.ts';
+import { errorMessage, forgetSession, messages, rememberWeakLink, restoreWeakLink, roomIce } from './room-api.ts';
 
 type WatchSocket = Socket<ServerEvents, ClientEvents>;
 type SocketState = 'connecting' | 'online' | 'reconnecting';
-type Peer = { connection: MediaPeer; generation: number };
-type PeerView = { state?: PeerState; metrics?: Metrics; videoLight?: boolean; relayAvailable?: boolean };
+type Peer = { connection: MediaPeer; generation: number; online: boolean };
+type PeerView = { state?: PeerState; metrics?: Metrics; videoQuality?: VideoQuality; relayAvailable?: boolean; weakLink?: boolean };
 type RoomAction = [kind: 'guest:kick', guestId: string] | [kind: 'room:close' | 'room:leave' | 'room:invite'];
 export type SessionEnd = EndReason | 'left' | 'session_expired';
 
@@ -37,8 +38,11 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   const [ended, setEnded] = useState<SessionEnd | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [videoSaving, setVideoSaving] = useState(false);
-  const videoSavingRef = useRef(false);
+  const [preferredQuality, setPreferredQuality] = useState<VideoQuality>('normal');
+  const preferredQualityRef = useRef<VideoQuality>('normal');
+  const [weakLink, setWeakLink] = useState(() => role === 'guest' && restoreWeakLink(roomId));
+  const weakLinkRef = useRef(weakLink);
+  const weakGuestsRef = useRef(new Map<string, boolean>());
   const socketRef = useRef<WatchSocket | null>(null);
   const peersRef = useRef(new Map<string, Peer>());
   const source = useRef<MediaStream | null>(null);
@@ -52,12 +56,15 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   }
 
   useEffect(() => {
+    const peers = peersRef.current;
+    const weakGuests = weakGuestsRef.current;
     const socket: WatchSocket = io({
-      autoConnect: false, transports: ['websocket'], auth: { token },
-      reconnection: true, reconnectionDelay: 600, reconnectionDelayMax: 5000, timeout: 8000,
+      autoConnect: false, transports: ['websocket'],
+      // A guest that still holds its media connection asks the server to keep that generation on reconnect.
+      auth: (send) => send({ token, resume: role === 'guest' ? [...peers.values()][0]?.generation : undefined }),
+      reconnection: true, reconnectionDelay: 600, reconnectionDelayMax: 5000, timeout: 20_000,
     });
     socketRef.current = socket;
-    const peers = peersRef.current;
     let previous: Snapshot | null = null;
 
     function removePeer(id: string, peer: Peer) {
@@ -97,16 +104,26 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       }
       previous = state;
       setSnapshot(state);
-      const online = state.live && state.hostOnline && (role === 'guest' || source.current)
-        ? state.peers.filter((guest) => guest.online) : [];
-      const ready = new Map(online.map((guest) => [guest.id, guest.generation]));
-      for (const [id, peer] of peers) {
-        if (ready.get(id) !== peer.generation) removePeer(id, peer);
+      const streaming = state.live && state.hostOnline && (role === 'guest' || source.current);
+      // A reconnecting guest keeps its reserved seat; its peer survives while the generation is unchanged.
+      const ready = new Map<string, { generation: number; online: boolean }>();
+      for (const guest of streaming ? state.peers : []) {
+        if (guest.online || peers.get(guest.id)?.generation === guest.generation) {
+          ready.set(guest.id, { generation: guest.generation, online: guest.online });
+        }
       }
-      for (const [guestId, generation] of ready) {
+      for (const id of weakGuests.keys()) {
+        if (!state.peers.some((guest) => guest.id === id)) weakGuests.delete(id);
+      }
+      for (const [id, peer] of peers) {
+        if (ready.get(id)?.generation !== peer.generation) removePeer(id, peer);
+      }
+      for (const [guestId, { generation, online }] of ready) {
         const peer = peers.get(guestId);
         if (peer) {
           peer.connection.setViewerCount(ready.size);
+          if (online && !peer.online) peer.connection.resume();
+          peer.online = online;
           continue;
         }
         const loadIce = roomIce(token);
@@ -122,7 +139,12 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
           });
         }
         connection = new MediaPeer({
-          role, guestId, generation, source: source.current, videoSaving: videoSavingRef.current, viewerCount: ready.size,
+          role, guestId, generation, source: source.current, preferredQuality: preferredQualityRef.current, viewerCount: ready.size,
+          weakLink: role === 'host' ? weakGuests.get(guestId) ?? false : weakLinkRef.current,
+          weakLinkChanged: (weak) => {
+            weakGuests.set(guestId, weak);
+            updateView({ weakLink: weak });
+          },
           ice: async (refresh) => {
             const config = await loadIce(refresh);
             updateView({ relayAvailable: config.iceServers.some((server) => [server.urls].flat().some((url) => /^turns?:/.test(url))) });
@@ -137,9 +159,10 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
           state: (state) => updateView({ state }),
           receive: (stream) => { if (role === 'guest' && isCurrent()) setRemote(stream); },
           metrics: (metrics) => updateView({ metrics }),
-          videoLight: (videoLight) => updateView({ videoLight }),
+          videoQuality: (videoQuality) => updateView({ videoQuality }),
         });
-        peers.set(guestId, { connection, generation });
+        peers.set(guestId, { connection, generation, online });
+        if (role === 'host' && weakGuests.get(guestId)) updateView({ weakLink: true });
       }
     });
     socket.on('signal', (signal) => peers.get(signal.guestId)?.connection.accept(signal));
@@ -148,9 +171,11 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       setSocketState('online');
       setFailure('');
       if (role === 'host') socket.emit('stream:set', Boolean(source.current), () => {});
+      else for (const peer of peers.values()) peer.connection.resume();
     });
     socket.on('disconnect', (reason) => {
-      clearPeers();
+      // The guest's media can keep flowing while signaling reconnects; the host restarts its stream on return.
+      if (role === 'host' || !socket.active) clearPeers();
       if (reason === 'io server disconnect') finish(role === 'guest' ? 'left' : 'session_expired');
       else if (socket.active) setSocketState('reconnecting');
     });
@@ -259,11 +284,20 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   return {
     invitation, snapshot, socketState, peerViews, local, remote, failure, notice, ended,
     capturing, busy, share, stop, action, retry: (id: string) => peersRef.current.get(id)?.connection.restart(true),
-    videoSaving,
-    toggleVideoSaving() {
-      videoSavingRef.current = !videoSavingRef.current;
-      setVideoSaving(videoSavingRef.current);
-      for (const peer of peersRef.current.values()) peer.connection.setVideoSaving(videoSavingRef.current);
+    preferredQuality,
+    weakLink,
+    toggleWeakLink() {
+      const next = !weakLinkRef.current;
+      weakLinkRef.current = next;
+      setWeakLink(next);
+      rememberWeakLink(roomId, next);
+      for (const peer of peersRef.current.values()) peer.connection.setWeakLink(next);
+    },
+    toggleQuality(quality: 'light' | 'minimum') {
+      const next = preferredQualityRef.current === quality ? 'normal' : quality;
+      preferredQualityRef.current = next;
+      setPreferredQuality(next);
+      for (const peer of peersRef.current.values()) peer.connection.setPreferredQuality(next);
     },
   };
 }

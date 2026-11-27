@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, firefox, test, webkit } from '@playwright/test';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 
 declare global { interface Window { watchTracks: MediaStreamTrack[][]; watchSocket?: WebSocket; watchPeers: RTCPeerConnection[] } }
@@ -162,6 +162,24 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
     await expect(guest.locator('dl')).toContainText(/\d+ × \d+/);
     await expect(guest.locator('dl')).toContainText(/\d+ kb\/s/);
     await expect.poll(() => frameColor(guest)).toBe('green');
+    const hostSender = () => page.evaluate(() => {
+      const senders = window.watchPeers.at(-1)?.getSenders() ?? [];
+      const video = senders.find((sender) => sender.track?.kind === 'video')?.getParameters().encodings[0];
+      const audio = senders.find((sender) => sender.track?.kind === 'audio')?.getParameters().encodings[0];
+      return { video: video?.maxBitrate, frameRate: video?.maxFramerate, audio: audio?.maxBitrate };
+    });
+    const weakLink = guest.getByRole('button', { name: 'Conexión débil' });
+    await weakLink.click();
+    await expect(weakLink).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(hostSender).toEqual({ video: 120_000, frameRate: 6, audio: 24_000 });
+    await expect.poll(() => guest.evaluate(() => window.watchPeers.at(-1)?.getReceivers().map((receiver) => receiver.jitterBufferTarget)))
+      .toEqual([1000, 1000]);
+    await expect(page.getByText('Invitado conectado · Conexión débil', { exact: true })).toBeVisible();
+    await expectAv(guest, page);
+    await weakLink.click();
+    await expect(weakLink).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(hostSender).toEqual({ video: 4_500_000, frameRate: 30, audio: undefined });
+    await expect(page.getByText('Invitado conectado', { exact: true })).toBeVisible();
     const saving = page.getByRole('button', { name: 'Video ligero' });
     await saving.click();
     await expect(saving).toHaveAttribute('aria-pressed', 'true');
@@ -169,6 +187,12 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
       const sender = window.watchPeers.at(-1)?.getSenders().find((entry) => entry.track?.kind === 'video');
       return sender?.getParameters().encodings[0]?.maxBitrate;
     })).toBe(450_000);
+    await expectAv(guest, page);
+    const minimum = page.getByRole('button', { name: 'Video mínimo' });
+    await minimum.click();
+    await expect(minimum).toHaveAttribute('aria-pressed', 'true');
+    await expect(saving).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(hostSender).toEqual({ video: 120_000, frameRate: 6, audio: 24_000 });
     await expectAv(guest, page);
     await guest.getByRole('button', { name: 'Activar audio' }).click();
     await expect(guest.getByRole('button', { name: 'Silenciar audio' })).toBeVisible();
@@ -184,6 +208,8 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
     await expectAv(guest, page);
     await expect.poll(() => frameColor(guest)).toBe('purple');
 
+    const peerCounts = async () => [await page.evaluate(() => window.watchPeers.length), await guest.evaluate(() => window.watchPeers.length)];
+    const beforeBlip = await peerCounts();
     await guest.evaluate(() => {
       if (!window.watchSocket) throw new Error('WebSocket de señalización ausente.');
       window.watchSocket.close(4000);
@@ -191,6 +217,10 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
     await expect(guest.getByText('Reconectando', { exact: true })).toBeVisible();
     await expectAv(guest, page);
     await expect(page.getByText('Invitado conectado', { exact: true })).toBeVisible();
+    await expect(guest.locator('.connection-pill')).toHaveText('Conectado');
+    // The media connection survives the signaling blip instead of being negotiated again.
+    expect(await peerCounts()).toEqual(beforeBlip);
+    expect(await guest.evaluate(() => window.watchPeers.at(-1)?.connectionState)).toBe('connected');
 
     await page.evaluate(() => {
       const video = window.watchTracks.at(-1)?.find((track) => track.kind === 'video');
@@ -277,6 +307,31 @@ test('validación del código, interfaz móvil, expulsión y cierre definitivo',
     await context.close();
   }
 });
+
+for (const engine of [firefox, webkit]) {
+  test('audio y video de Chromium a ' + engine.name(), async ({ page }) => {
+    test.skip(process.env.PW_CROSS_BROWSER !== '1', 'Instala Firefox y WebKit de Playwright y activa PW_CROSS_BROWSER.');
+    const receivingBrowser = await engine.launch();
+    try {
+      await useSyntheticCapture(page);
+      const { code, invite } = await createRoom(page);
+      const { guest } = await guestJoin(receivingBrowser, invite, code, async (guestPage) => {
+        await guestPage.addInitScript(() => {
+          Object.defineProperty(AbortSignal, 'timeout', { configurable: true, value: undefined });
+        });
+      });
+      await page.getByRole('button', { name: 'Compartir pestaña' }).click();
+      const play = guest.getByRole('button', { name: 'Reproducir', exact: true });
+      await expect.poll(async () => await play.isVisible() || await guest.locator('video').evaluate((video: HTMLVideoElement) => video.videoWidth > 0)).toBe(true);
+      if (await play.isVisible()) await play.click();
+      await expectAv(guest, page);
+      await guest.getByRole('button', { name: 'Activar audio' }).click();
+      await expect.poll(() => guest.locator('video').evaluate((video: HTMLVideoElement) => !video.muted && !video.paused)).toBe(true);
+    } finally {
+      await receivingBrowser.close();
+    }
+  });
+}
 
 test('captura nativa de una pestaña de Chromium', async ({ page, browser }) => {
   test.skip(process.env.PW_NATIVE_CAPTURE !== '1', 'Activa PW_NATIVE_CAPTURE=1 en un Chromium con captura de pestañas.');

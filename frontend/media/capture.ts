@@ -21,13 +21,19 @@ export function stopStream(stream: MediaStream | null) {
   stream?.getTracks().forEach((track) => track.stop());
 }
 
+export function supportsTabCapture(devices: Pick<MediaDevices, 'getDisplayMedia'> | undefined = navigator.mediaDevices): devices is Pick<MediaDevices, 'getDisplayMedia'> {
+  return typeof devices?.getDisplayMedia === 'function';
+}
+
+export const tabCaptureHint = 'Para compartir, abre Kira en un navegador de escritorio que permita capturar pestañas, como Chrome o Edge.';
+
 export async function captureTab(devices: Pick<MediaDevices, 'getDisplayMedia'> | undefined = navigator.mediaDevices) {
-  if (!devices?.getDisplayMedia) throw new Error('Para compartir, abre Watch Together en Chrome o Edge de escritorio mediante HTTPS o localhost.');
+  if (!supportsTabCapture(devices)) throw new Error(tabCaptureHint);
   const stream = await devices.getDisplayMedia(options);
   const track = stream.getVideoTracks()[0];
   if (track?.getSettings().displaySurface !== 'browser') {
     stopStream(stream);
-    throw new Error('Selecciona una pestaña del navegador en el cuadro de diálogo.');
+    throw new Error('Selecciona una pestaña en el cuadro de diálogo. Si tu navegador solo ofrece ventanas o pantallas, prueba con Chrome o Edge de escritorio.');
   }
   track.contentHint = 'motion';
   await track.applyConstraints({ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } }).catch(() => {});

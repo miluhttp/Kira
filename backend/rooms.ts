@@ -114,7 +114,7 @@ export class Rooms {
     return this.sessions.get(member.key) === membership && member.socketId === socketId && room.expiresAt > this.now();
   }
 
-  attach({ room, member }: Membership, socketId: string) {
+  attach({ room, member }: Membership, socketId: string, resume?: number) {
     if (!this.sessions.has(member.key) || room.expiresAt <= this.now() || (!member.socketId && member.reservedUntil <= this.now())) {
       this.end(socketId, 'expired');
       return;
@@ -122,15 +122,22 @@ export class Rooms {
     const previous = member.socketId;
     member.socketId = socketId;
     if (previous && previous !== socketId) this.end(previous, 'replaced');
-    this.refresh(room, member.role === 'guest' ? member.id : undefined);
+    if (member.role === 'host') return this.refresh(room);
+    // A guest that still holds the peer of this generation resumes it, so a signaling blip keeps the media flowing.
+    if (resume !== undefined && room.guests.get(member.id)?.generation === resume) this.publish(room);
+    else this.refresh(room, member.id);
   }
 
   detach({ room, member }: Membership, socketId: string) {
     if (member.socketId !== socketId || !this.sessions.has(member.key)) return;
     member.socketId = undefined;
     member.reservedUntil = this.now() + reconnectGrace;
-    if (member.role === 'host') room.live = false;
-    this.refresh(room, member.role === 'guest' ? member.id : undefined);
+    if (member.role === 'host') {
+      room.live = false;
+      this.refresh(room);
+    } else {
+      this.publish(room);
+    }
   }
 
   setLive(room: Room, live: boolean) {

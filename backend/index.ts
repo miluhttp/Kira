@@ -23,6 +23,12 @@ const xirsys = ident && secret && channel ? { ident, secret, channel } : undefin
 if ((ident || secret || channel) && (!xirsys || !/^[A-Za-z0-9_-]+$/.test(xirsys.channel) || xirsys.ident.includes(':') || turnUrls.length)) {
   throw new Error('Configura XIRSYS_IDENT, XIRSYS_SECRET y XIRSYS_CHANNEL para usar Xirsys como proveedor TURN.');
 }
+const keyId = process.env.CLOUDFLARE_TURN_KEY_ID?.trim();
+const keyToken = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim();
+const cloudflare = keyId && keyToken ? { keyId, token: keyToken } : undefined;
+if ((keyId || keyToken) && (!cloudflare || xirsys || turnUrls.length)) {
+  throw new Error('Configura CLOUDFLARE_TURN_KEY_ID y CLOUDFLARE_TURN_API_TOKEN, y usa un solo proveedor TURN.');
+}
 const stunUrls = process.env.STUN_URLS === undefined ? defaultIce.stunUrls : values(process.env.STUN_URLS);
 if (Boolean(turnUrls.length) !== Boolean(turnSecret)
   || (turnSecret && turnSecret.length < 32)
@@ -38,7 +44,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535 || !Number.isInteger(ma
 const service = createWatchServer({
   development, publicOrigin, allowLoopback: !publicOrigin, maxRooms,
   trustProxy: Boolean(publicOrigin && (process.env.RENDER === 'true' || process.env.TRUST_PROXY === '1')),
-  ice: { stunUrls, turnUrls, turnSecret, xirsys },
+  ice: { stunUrls, turnUrls, turnSecret, xirsys, cloudflare },
 });
 
 const vite = development ? await (await import('vite')).createServer({
@@ -57,7 +63,7 @@ if (vite) {
 
 const address = await service.listen(port, publicOrigin ? '0.0.0.0' : '127.0.0.1');
 console.info('Watch Together disponible en ' + (publicOrigin ?? 'http://127.0.0.1:' + address.port));
-console.info(xirsys ? 'TURN configurado con Xirsys.' : turnSecret ? 'TURN configurado con secreto compartido.' : 'TURN desactivado.');
+console.info(cloudflare ? 'TURN configurado con Cloudflare.' : xirsys ?'TURN configurado con Xirsys.' : turnSecret ? 'TURN configurado con secreto compartido.' : 'TURN desactivado.');
 async function shutdown() {
   if (vite) await vite.close();
   await service.close();

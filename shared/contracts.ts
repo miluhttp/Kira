@@ -4,6 +4,7 @@ export const roomIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16}$/);
 export const guestIdSchema = roomIdSchema;
 export const MAX_GUESTS = 5;
 export const tokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const DEFAULT_STUN_URLS = ['stun:stun.cloudflare.com:3478'];
 export const codeSchema = z.string().trim().toUpperCase().regex(/^[A-Z2-9]{4}-?[A-Z2-9]{4}$/).transform((code) => code.replace('-', ''));
 export const joinSchema = z.object({ code: codeSchema }).strict();
 export const sessionSchema = z.object({ roomId: roomIdSchema, token: tokenSchema, role: z.enum(['host', 'guest']) });
@@ -19,6 +20,7 @@ export const iceConfigSchema = z.object({
 });
 
 const generation = z.number().int().positive();
+export const resumeSchema = generation.optional();
 const peer = { guestId: guestIdSchema, generation };
 export const signalSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('offer'), ...peer, sdp: z.string().min(1).max(24_000) }).strict(),
@@ -33,6 +35,7 @@ export const signalSchema = z.discriminatedUnion('kind', [
     }).strict(),
   }).strict(),
   z.object({ kind: z.literal('restart'), ...peer }).strict(),
+  z.object({ kind: z.literal('quality'), ...peer, weak: z.boolean() }).strict(),
 ]);
 
 export type Session = z.infer<typeof sessionSchema>;

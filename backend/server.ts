@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
 import type { Socket } from 'socket.io';
-import { guestIdSchema, joinSchema, roomIdSchema, signalSchema, tokenSchema } from '../shared/contracts.ts';
+import { guestIdSchema, joinSchema, resumeSchema, roomIdSchema, signalSchema, tokenSchema } from '../shared/contracts.ts';
 import type { ClientEvents, Result, ServerEvents } from '../shared/contracts.ts';
 import { defaultIce, requestIceConfig } from './ice.ts';
 import type { IceOptions } from './ice.ts';
@@ -14,7 +14,7 @@ import { Limits } from './limits.ts';
 import { RequestError, Rooms } from './rooms.ts';
 import type { Membership } from './rooms.ts';
 
-type Data = { membership: Membership };
+type Data = { membership: Membership; resume?: number };
 type WatchSocket = Socket<ClientEvents, ServerEvents, Record<string, never>, Data>;
 
 interface Options {
@@ -72,7 +72,8 @@ export function createWatchServer(options: Options = {}) {
     transports: ['websocket'],
     maxHttpBufferSize: 32 * 1024,
     pingInterval: 15_000,
-    pingTimeout: 12_000,
+    // Weak mobile links can stall for several seconds without having dropped.
+    pingTimeout: 25_000,
     perMessageDeflate: false,
     allowRequest: (req, callback) => {
       try {
@@ -162,6 +163,7 @@ export function createWatchServer(options: Options = {}) {
   io.use((socket, next) => {
     try {
       socket.data.membership = authenticate(socket.handshake.auth.token);
+      socket.data.resume = resumeSchema.safeParse(socket.handshake.auth.resume).data;
       next();
     } catch {
       next(new Error('session_expired'));
@@ -228,7 +230,7 @@ export function createWatchServer(options: Options = {}) {
       const signal = parsed.data;
       if (member.role === 'guest' && member.id !== signal.guestId) throw new RequestError('forbidden', 403);
       if ((signal.kind === 'offer' && member.role !== 'host')
-        || ((signal.kind === 'answer' || signal.kind === 'restart') && member.role !== 'guest')) {
+        || ((signal.kind === 'answer' || signal.kind === 'restart' || signal.kind === 'quality') && member.role !== 'guest')) {
         throw new RequestError('forbidden', 403);
       }
       const guest = room.guests.get(signal.guestId);
@@ -239,7 +241,7 @@ export function createWatchServer(options: Options = {}) {
       io.to(target.socketId).emit('signal', signal);
       reply(ok);
     }, true));
-    rooms.attach(membership, socket.id);
+    rooms.attach(membership, socket.id, socket.data.resume);
   });
 
   function sweep() {

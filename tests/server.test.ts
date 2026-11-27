@@ -45,10 +45,10 @@ async function join(roomId: string, code: string) {
   return post('/api/rooms/' + roomId + '/join', { code });
 }
 
-function connect(token: string, source = origin) {
+function connect(token: string, source = origin, auth: Record<string, unknown> = {}) {
   const socket: Client = io(origin, {
     transports: ['websocket'], forceNew: true, reconnection: false,
-    autoConnect: false, auth: { token }, extraHeaders: { Origin: source },
+    autoConnect: false, auth: { token, ...auth }, extraHeaders: { Origin: source },
   });
   clients.push(socket);
   return socket;
@@ -228,6 +228,44 @@ describe('salas y señalización', () => {
     await expect(enter(connect(guestSession.token))).rejects.toThrow('session_expired');
     expect((await join(guestSession.roomId, room.code)).status).toBe(403);
     expect((await join(guestSession.roomId, response.data.code)).status).toBe(201);
+  });
+
+  it('conserva la generación de un invitado que reanuda su conexión multimedia tras un corte', async () => {
+    const { host, guest, guestSession } = await pair();
+    const live = nextState(guest, (state) => state.live);
+    expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
+    const { generation } = (await live).peers[0]!;
+    const offline = nextState(host, (state) => state.peers[0]?.online === false);
+    guest.disconnect();
+    expect((await offline).peers[0]!.generation).toBe(generation);
+
+    const returning = connect(guestSession.token, origin, { resume: generation });
+    const back = nextState(host, (state) => state.peers[0]?.online === true);
+    expect((await enter(returning)).peers[0]!.generation).toBe(generation);
+    const resumed = (await back).peers[0]!;
+    expect(resumed.generation).toBe(generation);
+    const offer = { kind: 'offer' as const, guestId: resumed.id, generation, sdp: 'v=0\r\n' };
+    const received = new Promise((resolve) => returning.once('signal', resolve));
+    expect(await host.timeout(1000).emitWithAck('signal', offer)).toEqual({ ok: true });
+    expect(await received).toEqual(offer);
+
+    const stale = nextState(host, (state) => state.peers[0]?.online === false);
+    returning.disconnect();
+    await stale;
+    const reloaded = connect(guestSession.token, origin, { resume: generation + 5 });
+    expect((await enter(reloaded)).peers[0]!.generation).toBeGreaterThan(generation);
+  });
+
+  it('entrega al anfitrión la petición de conexión débil del invitado y no la acepta del anfitrión', async () => {
+    const { host, guest } = await pair();
+    const live = nextState(guest, (state) => state.live);
+    expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
+    const { id: guestId, generation } = (await live).peers[0]!;
+    const quality = { kind: 'quality' as const, guestId, generation, weak: true };
+    const received = new Promise((resolve) => host.once('signal', resolve));
+    expect(await guest.timeout(1000).emitWithAck('signal', quality)).toEqual({ ok: true });
+    expect(await received).toEqual(quality);
+    expect(await host.timeout(1000).emitWithAck('signal', quality)).toEqual({ ok: false, error: 'forbidden' });
   });
 
   it('libera la plaza después de la gracia y autentica la configuración ICE', async () => {

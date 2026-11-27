@@ -38,6 +38,25 @@ describe('credenciales ICE', () => {
     expect(JSON.stringify(config)).not.toContain('private-api-key');
   });
 
+  it('solicita credenciales a Cloudflare y descarta el puerto 53 que bloquean los navegadores', async () => {
+    const cloudflareIce = { ...defaultIce, cloudflare: { keyId: 'key-id', token: 'private-token' } };
+    const fetcher = vi.fn(async () => Response.json({ iceServers: [
+      { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:53'] },
+      { urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:53?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'], username: 'user', credential: 'pass' },
+    ] }, { status: 201 }));
+    vi.stubGlobal('fetch', fetcher);
+    const config = await requestIceConfig(cloudflareIce, 1000, 61_000);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://rtc.live.cloudflare.com/v1/turn/keys/key-id/credentials/generate-ice-servers', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ ttl: 60 }),
+      headers: { Authorization: 'Bearer private-token', 'Content-Type': 'application/json' },
+    }));
+    expect(config).toEqual({ iceServers: [
+      ...createIceConfig(defaultIce, 1000, 61_000).iceServers,
+      { urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'], username: 'user', credential: 'pass' },
+    ], expiresAt: 61_000 });
+    expect(JSON.stringify(config)).not.toContain('private-token');
+  });
+
   it('conserva STUN cuando Xirsys falla o no devuelve credenciales de relay utilizables', async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 429 }))

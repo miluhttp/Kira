@@ -30,6 +30,14 @@ El video directo no consume la cuota de datos de Render. Cuando se usa TURN, el 
 
 La configuración predeterminada intenta una conexión directa con STUN. Si el invitado entra y el reproductor queda en **Recuperando conexión**, una causa posible es que las redes bloqueen la ruta directa. Puedes añadir un relay TURN de Xirsys o coturn para que el navegador tenga otra ruta.
 
+### Configurar Cloudflare TURN en Render (recomendado)
+
+Las redes móviles suelen usar CGNAT, que impide la ruta directa. Sin TURN, el video no llega entre datos móviles y wifi en ninguna dirección. Cloudflare ofrece 1,000 GB de relay gratis al mes, frente a 500 MB en Xirsys.
+
+1. En el panel de Cloudflare, abre **Realtime → TURN Server** y crea una **TURN key**. Copia el **Turn Token ID** y el **API Token**. El token solo se muestra una vez.
+2. En Render, abre **watch-together → Environment** y añade `CLOUDFLARE_TURN_KEY_ID` y `CLOUDFLARE_TURN_API_TOKEN`. Si tenías variables de Xirsys o `TURN_URLS`, bórralas, porque solo se admite un proveedor.
+3. Guarda y despliega. En **Logs** debe aparecer **TURN configurado con Cloudflare**. Crea una sala nueva y comprueba que **Calidad de conexión → Conexión** muestre **TURN** o **Directa**.
+
 ### Configurar Xirsys en Render
 
 1. Crea una cuenta **Developer Free** de Xirsys y comprueba el plan. En **Connect**, crea un canal llamado `Kira`. Copia el nombre de cuenta (**Ident**), la clave primaria de la API (**Secret**) y el nombre exacto del canal.
