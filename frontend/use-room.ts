@@ -10,6 +10,9 @@ import { errorMessage, forgetSession, messages, roomIce } from './room-api.ts';
 
 type WatchSocket = Socket<ServerEvents, ClientEvents>;
 type SocketState = 'connecting' | 'online' | 'reconnecting';
+type Peer = { connection: MediaPeer; generation: number };
+type PeerView = { state?: PeerState; metrics?: Metrics; videoLight?: boolean; relayAvailable?: boolean };
+type RoomAction = [kind: 'guest:kick', guestId: string] | [kind: 'room:close' | 'room:leave' | 'room:invite'];
 export type SessionEnd = EndReason | 'left' | 'session_expired';
 
 const notices: Record<SessionEnd, string> = {
@@ -26,21 +29,18 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   const [invitation, setInvitation] = useState(initialInvitation);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [socketState, setSocketState] = useState<SocketState>('connecting');
-  const [peerState, setPeerState] = useState<PeerState>('connecting');
+  const [peerViews, setPeerViews] = useState(() => new Map<string, PeerView>());
   const [local, setLocal] = useState<MediaStream | null>(null);
   const [remote, setRemote] = useState<MediaStream | null>(null);
-  const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [failure, setFailure] = useState('');
   const [notice, setNotice] = useState('');
   const [ended, setEnded] = useState<SessionEnd | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [videoSaving, setVideoSaving] = useState(false);
-  const [videoLight, setVideoLight] = useState(false);
-  const [relayAvailable, setRelayAvailable] = useState<boolean | null>(null);
   const videoSavingRef = useRef(false);
   const socketRef = useRef<WatchSocket | null>(null);
-  const peerRef = useRef<MediaPeer | null>(null);
+  const peersRef = useRef(new Map<string, Peer>());
   const source = useRef<MediaStream | null>(null);
   const captureListeners = useRef<(() => void) | undefined>(undefined);
 
@@ -57,22 +57,29 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       reconnection: true, reconnectionDelay: 600, reconnectionDelayMax: 5000, timeout: 8000,
     });
     socketRef.current = socket;
-    let generation: number | null = null;
+    const peers = peersRef.current;
     let previous: Snapshot | null = null;
 
-    function clearPeer() {
-      peerRef.current?.close();
-      peerRef.current = null;
-      generation = null;
+    function removePeer(id: string, peer: Peer) {
+      peers.delete(id);
+      peer.connection.close();
+      if (role === 'guest') setRemote(null);
+      setPeerViews((views) => {
+        const next = new Map(views);
+        next.delete(id);
+        return next;
+      });
+    }
+
+    function clearPeers() {
+      for (const peer of peers.values()) peer.connection.close();
+      peers.clear();
       setRemote(null);
-      setMetrics(null);
-      setPeerState('connecting');
-      setVideoLight(false);
-      setRelayAvailable(null);
+      setPeerViews(new Map());
     }
 
     function finish(reason: SessionEnd) {
-      clearPeer();
+      clearPeers();
       disposeSource();
       setLocal(null);
       if (reason !== 'replaced') forgetSession(roomId);
@@ -90,34 +97,52 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       }
       previous = state;
       setSnapshot(state);
-      const ready = state.live && state.hostOnline && state.guestOnline && (role === 'guest' || source.current);
-      if (!ready) {
-        if (peerRef.current) clearPeer();
-        return;
+      const online = state.live && state.hostOnline && (role === 'guest' || source.current)
+        ? state.peers.filter((guest) => guest.online) : [];
+      const ready = new Map(online.map((guest) => [guest.id, guest.generation]));
+      for (const [id, peer] of peers) {
+        if (ready.get(id) !== peer.generation) removePeer(id, peer);
       }
-      if (generation === state.generation) return;
-      clearPeer();
-      generation = state.generation;
-      const loadIce = roomIce(token);
-      peerRef.current = new MediaPeer({
-        role, generation, source: source.current, videoSaving: videoSavingRef.current,
-        ice: async (refresh) => {
-          const config = await loadIce(refresh);
-          if (generation === state.generation) {
-            setRelayAvailable(config.iceServers.some((server) => [server.urls].flat().some((url) => /^turns?:/.test(url))));
-          }
-          return config;
-        },
-        send: (signal) => {
-          if (socket.connected) socket.timeout(5000).emit('signal', signal, () => {});
-        },
-        refresh: () => {
-          if (socket.connected) socket.timeout(5000).emit('stream:refresh', () => {});
-        },
-        state: setPeerState, receive: setRemote, metrics: setMetrics, videoLight: setVideoLight,
-      });
+      for (const [guestId, generation] of ready) {
+        const peer = peers.get(guestId);
+        if (peer) {
+          peer.connection.setViewerCount(ready.size);
+          continue;
+        }
+        const loadIce = roomIce(token);
+        let connection: MediaPeer | undefined;
+        const isCurrent = () => connection !== undefined && peers.get(guestId)?.connection === connection;
+        function updateView(update: PeerView) {
+          if (!isCurrent()) return;
+          setPeerViews((views) => {
+            if (!isCurrent()) return views;
+            const next = new Map(views);
+            next.set(guestId, { ...views.get(guestId), ...update });
+            return next;
+          });
+        }
+        connection = new MediaPeer({
+          role, guestId, generation, source: source.current, videoSaving: videoSavingRef.current, viewerCount: ready.size,
+          ice: async (refresh) => {
+            const config = await loadIce(refresh);
+            updateView({ relayAvailable: config.iceServers.some((server) => [server.urls].flat().some((url) => /^turns?:/.test(url))) });
+            return config;
+          },
+          send: (signal) => {
+            if (isCurrent() && socket.connected) socket.timeout(5000).emit('signal', signal, () => {});
+          },
+          refresh: () => {
+            if (isCurrent() && socket.connected) socket.timeout(5000).emit('stream:refresh', guestId, () => {});
+          },
+          state: (state) => updateView({ state }),
+          receive: (stream) => { if (role === 'guest' && isCurrent()) setRemote(stream); },
+          metrics: (metrics) => updateView({ metrics }),
+          videoLight: (videoLight) => updateView({ videoLight }),
+        });
+        peers.set(guestId, { connection, generation });
+      }
     });
-    socket.on('signal', (signal) => peerRef.current?.accept(signal));
+    socket.on('signal', (signal) => peers.get(signal.guestId)?.connection.accept(signal));
     socket.on('room:ended', finish);
     socket.on('connect', () => {
       setSocketState('online');
@@ -125,7 +150,7 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       if (role === 'host') socket.emit('stream:set', Boolean(source.current), () => {});
     });
     socket.on('disconnect', (reason) => {
-      clearPeer();
+      clearPeers();
       if (reason === 'io server disconnect') finish(role === 'guest' ? 'left' : 'session_expired');
       else if (socket.active) setSocketState('reconnecting');
     });
@@ -139,8 +164,8 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       socket.removeAllListeners();
       socket.disconnect();
       socketRef.current = null;
-      peerRef.current?.close();
-      peerRef.current = null;
+      for (const peer of peers.values()) peer.connection.close();
+      peers.clear();
       disposeSource();
     };
   }, [role, roomId, token]);
@@ -187,7 +212,7 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
       };
       source.current = stream;
       setLocal(stream);
-      peerRef.current?.setSource(stream);
+      for (const peer of peersRef.current.values()) peer.connection.setSource(stream);
       stopStream(old);
       const hints = [];
       if (!audio || audio.readyState === 'ended') hints.push('La pestaña no está enviando audio.');
@@ -202,7 +227,7 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
     }
   }
 
-  async function action(kind: 'guest:kick' | 'room:close' | 'room:leave' | 'room:invite') {
+  async function action(...[kind, guestId]: RoomAction) {
     const socket = socketRef.current;
     if (kind === 'room:leave' && !socket?.connected) {
       socket?.disconnect();
@@ -216,7 +241,9 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
     setFailure('');
     try {
       if (kind === 'room:invite' || kind === 'guest:kick') {
-        const response: Result<Invitation> = await socket.timeout(5000).emitWithAck(kind);
+        const response: Result<Invitation> = kind === 'guest:kick'
+          ? await socket.timeout(5000).emitWithAck(kind, guestId)
+          : await socket.timeout(5000).emitWithAck(kind);
         if (response.ok) setInvitation(response.data);
         else setFailure(messages[response.error]);
       } else {
@@ -230,13 +257,13 @@ export function useRoom(session: Session, initialInvitation: Invitation | null) 
   }
 
   return {
-    invitation, snapshot, socketState, peerState, local, remote, metrics, failure, notice, ended,
-    capturing, busy, share, stop, action, retry: () => peerRef.current?.restart(true),
-    videoSaving, videoLight, relayAvailable,
+    invitation, snapshot, socketState, peerViews, local, remote, failure, notice, ended,
+    capturing, busy, share, stop, action, retry: (id: string) => peersRef.current.get(id)?.connection.restart(true),
+    videoSaving,
     toggleVideoSaving() {
       videoSavingRef.current = !videoSavingRef.current;
       setVideoSaving(videoSavingRef.current);
-      peerRef.current?.setVideoSaving(videoSavingRef.current);
+      for (const peer of peersRef.current.values()) peer.connection.setVideoSaving(videoSavingRef.current);
     },
   };
 }

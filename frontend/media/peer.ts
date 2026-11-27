@@ -7,9 +7,11 @@ import { BandwidthMonitor, videoEncoding } from './quality.ts';
 type PeerState = 'connecting' | 'connected' | 'recovering' | 'failed';
 interface Options {
   role: Session['role'];
+  guestId: string;
   generation: number;
   source: MediaStream | null;
   videoSaving: boolean;
+  viewerCount: number;
   ice: (refresh?: boolean) => Promise<IceConfig>;
   send: (signal: Signal) => void;
   refresh: () => void;
@@ -37,12 +39,14 @@ export class MediaPeer {
   private pendingSignals = 0;
   private bandwidth = new BandwidthMonitor();
   private videoSaving: boolean;
+  private viewerCount: number;
   private automaticLight = false;
   private appliedLight = false;
 
   constructor(private readonly options: Options) {
     this.source = options.source;
     this.videoSaving = options.videoSaving;
+    this.viewerCount = options.viewerCount;
     options.state('connecting');
     this.schedule(() => this.initialize());
   }
@@ -61,7 +65,7 @@ export class MediaPeer {
       }
     });
     pc.onicecandidate = ({ candidate }) => {
-      if (candidate && !this.closed) options.send({ kind: 'ice', generation: options.generation, candidate: candidate.toJSON() as Extract<Signal, { kind: 'ice' }>['candidate'] });
+      if (candidate && !this.closed) options.send({ kind: 'ice', guestId: options.guestId, generation: options.generation, candidate: candidate.toJSON() as Extract<Signal, { kind: 'ice' }>['candidate'] });
     };
     pc.onconnectionstatechange = () => this.checkConnection();
     pc.ontrack = ({ track }) => {
@@ -75,7 +79,7 @@ export class MediaPeer {
       const settings = this.source?.getVideoTracks()[0]?.getSettings() ?? {};
       this.video = pc.addTransceiver('video', {
         direction: 'sendonly',
-        sendEncodings: [videoEncoding(settings, this.appliedLight)],
+        sendEncodings: [videoEncoding(settings, this.appliedLight, this.viewerCount)],
       }).sender;
       options.videoLight(this.appliedLight);
       this.audio = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
@@ -120,6 +124,12 @@ export class MediaPeer {
     this.schedule(() => this.applyVideoQuality());
   }
 
+  setViewerCount(count: number) {
+    if (this.viewerCount === count) return;
+    this.viewerCount = count;
+    this.schedule(() => this.applyVideoQuality());
+  }
+
   private async applyVideoQuality() {
     const video = this.video;
     if (!video?.track) return;
@@ -127,7 +137,7 @@ export class MediaPeer {
     const encoding = parameters.encodings[0];
     if (!encoding) return;
     const light = this.videoSaving || this.automaticLight;
-    Object.assign(encoding, videoEncoding(video.track.getSettings(), light));
+    Object.assign(encoding, videoEncoding(video.track.getSettings(), light, this.viewerCount));
     try {
       await video.setParameters(parameters);
       this.appliedLight = light;
@@ -145,12 +155,12 @@ export class MediaPeer {
     await pc.setLocalDescription(await pc.createOffer());
     if (!this.closed && pc.localDescription?.sdp) {
       this.lastOffer = Date.now();
-      this.options.send({ kind: 'offer', generation: this.options.generation, sdp: pc.localDescription.sdp });
+      this.options.send({ kind: 'offer', guestId: this.options.guestId, generation: this.options.generation, sdp: pc.localDescription.sdp });
     }
   }
 
   accept(signal: Signal) {
-    if (signal.generation !== this.options.generation || this.pendingSignals >= 160) return;
+    if (signal.guestId !== this.options.guestId || signal.generation !== this.options.generation || this.pendingSignals >= 160) return;
     this.pendingSignals++;
     this.schedule(async () => {
       this.pendingSignals--;
@@ -169,7 +179,7 @@ export class MediaPeer {
           await this.candidates?.description(signal.sdp);
           await pc.setLocalDescription(await pc.createAnswer());
           if (!this.closed && pc.localDescription?.sdp) {
-            this.options.send({ kind: 'answer', generation: signal.generation, sdp: pc.localDescription.sdp });
+            this.options.send({ kind: 'answer', guestId: this.options.guestId, generation: this.options.generation, sdp: pc.localDescription.sdp });
           }
           this.answered = true;
           if (pc.connectionState === 'connected') this.checkConnection();
@@ -179,6 +189,7 @@ export class MediaPeer {
           if (this.options.role !== 'host' || pc.signalingState !== 'have-local-offer') return;
           await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
           await this.candidates?.description(signal.sdp);
+          await this.applyVideoQuality();
           if (pc.connectionState === 'connected') this.checkConnection();
           break;
         case 'restart':
@@ -230,9 +241,9 @@ export class MediaPeer {
     this.schedule(async () => {
       if (!this.connection) {
         await this.initialize();
-        if (this.options.role === 'guest') this.options.send({ kind: 'restart', generation: this.options.generation });
+        if (this.options.role === 'guest' && !this.closed) this.sendRestart();
       } else if (this.options.role === 'guest') {
-        this.options.send({ kind: 'restart', generation: this.options.generation });
+        this.sendRestart();
       } else {
         const config = await this.options.ice(true);
         if (this.closed) return;
@@ -242,6 +253,10 @@ export class MediaPeer {
       }
     });
     this.armRetry(Math.min(20_000, 8000 * this.retries));
+  }
+
+  private sendRestart() {
+    this.options.send({ kind: 'restart', guestId: this.options.guestId, generation: this.options.generation });
   }
 
   private scheduleCredentialRefresh(config: IceConfig) {

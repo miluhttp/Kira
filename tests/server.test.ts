@@ -78,15 +78,26 @@ async function pair() {
   const room = await create();
   const host = connect(room.token);
   await enter(host);
+  return { room, host, ...await addGuest(room) };
+}
+
+async function addGuest(room: Session & Invitation) {
   const response = await join(room.roomId, room.code);
   expect(response.status).toBe(201);
   const guestSession = await response.json() as Session;
   const guest = connect(guestSession.token);
-  await enter(guest);
-  return { room, host, guest, guestSession };
+  const state = await enter(guest);
+  return { guest, guestSession, peer: state.peers[0]! };
 }
 
 describe('salas y señalización', () => {
+  it('admite cinco invitados con el mismo código y rechaza al sexto', async () => {
+    const room = await create();
+    await enter(connect(room.token));
+    const responses = await Promise.all(Array.from({ length: 6 }, () => join(room.roomId, room.code)));
+    expect(responses.map(({ status }) => status).sort()).toEqual([201, 201, 201, 201, 201, 409]);
+  });
+
   it('crea la sala, valida el acceso y la cierra de forma definitiva', async () => {
     const room = await create();
     expect(await (await join(room.roomId, 'ZZZZ-ZZZZ')).json()).toEqual({ error: 'invalid_code' });
@@ -96,8 +107,8 @@ describe('salas y señalización', () => {
     expect(response.status).toBe(201);
     const guest = connect((await response.json() as Session).token);
     const state = await enter(guest);
-    expect(state.guestOnline).toBe(true);
-    expect((await join(room.roomId, room.code)).status).toBe(409);
+    expect(state.peers).toHaveLength(1);
+    expect(state.peers[0]?.online).toBe(true);
     const ended = new Promise((resolve) => guest.once('room:ended', resolve));
     expect(await host.timeout(1000).emitWithAck('room:close')).toEqual({ ok: true });
     expect(await ended).toBe('closed');
@@ -148,8 +159,8 @@ describe('salas y señalización', () => {
     other.on('signal', () => { leaked = true; });
     const live = new Promise<Snapshot>((resolve) => guest.once('room:state', resolve));
     expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
-    const { generation } = await live;
-    const offer = { generation, kind: 'offer' as const, sdp: 'v=0\r\n' };
+    const { id: guestId, generation } = (await live).peers[0]!;
+    const offer = { guestId, generation, kind: 'offer' as const, sdp: 'v=0\r\n' };
     const received = new Promise((resolve) => guest.once('signal', resolve));
     expect(await host.timeout(1000).emitWithAck('signal', offer)).toEqual({ ok: true });
     expect(await received).toEqual(offer);
@@ -157,7 +168,7 @@ describe('salas y señalización', () => {
     const answered = new Promise((resolve) => host.once('signal', resolve));
     expect(await guest.timeout(1000).emitWithAck('signal', answer)).toEqual({ ok: true });
     expect(await answered).toEqual(answer);
-    const ice = { generation, kind: 'ice' as const, candidate: { candidate: 'candidate:1', sdpMid: '0' } };
+    const ice = { guestId, generation, kind: 'ice' as const, candidate: { candidate: 'candidate:1', sdpMid: '0' } };
     const candidate = new Promise((resolve) => guest.once('signal', resolve));
     expect(await host.timeout(1000).emitWithAck('signal', ice)).toEqual({ ok: true });
     expect(await candidate).toEqual(ice);
@@ -166,19 +177,52 @@ describe('salas y señalización', () => {
     expect(leaked).toBe(false);
   });
 
+  it('aísla la señalización y mantiene al primer invitado al entrar y expulsar al segundo', async () => {
+    const { room, host, guest } = await pair();
+    const initial = nextState(guest, (state) => state.live);
+    expect(await host.timeout(1000).emitWithAck('stream:set', true)).toEqual({ ok: true });
+    const first = (await initial).peers[0]!;
+    const joined = nextState(host, (state) => state.peers.filter(({ online }) => online).length === 2);
+    const second = await addGuest(room);
+    const roster = await joined;
+    expect(roster.peers[0]).toEqual(first);
+    expect(first.id).not.toBe(second.peer.id);
+
+    const offer = { kind: 'offer' as const, guestId: first.id, generation: first.generation, sdp: 'v=0\r\n' };
+    const received = new Promise((resolve) => guest.once('signal', resolve));
+    let leaked = false;
+    second.guest.on('signal', () => { leaked = true; });
+    expect(await host.timeout(1000).emitWithAck('signal', offer)).toEqual({ ok: true });
+    expect(await received).toEqual(offer);
+    expect(await second.guest.timeout(1000).emitWithAck('signal', { ...offer, kind: 'answer' })).toEqual({ ok: false, error: 'forbidden' });
+
+    const remaining = nextState(host, (state) => state.peers.length === 1);
+    const kicked = new Promise((resolve) => second.guest.once('room:ended', resolve));
+    expect(await host.timeout(1000).emitWithAck('guest:kick', second.peer.id)).toMatchObject({ ok: true });
+    expect(await kicked).toBe('kicked');
+    expect((await remaining).peers).toEqual([first]);
+    expect(leaked).toBe(false);
+
+    const answer = { ...offer, kind: 'answer' as const };
+    const answered = new Promise((resolve) => host.once('signal', resolve));
+    expect(await guest.timeout(1000).emitWithAck('signal', answer)).toEqual({ ok: true });
+    expect(await answered).toEqual(answer);
+  });
+
   it('recupera la reserva, cambia la generación y revoca la sesión al expulsar', async () => {
     const { room, host, guest, guestSession } = await pair();
-    const offline = nextState(host, (state) => !state.guestOnline);
+    const offline = nextState(host, (state) => state.peers[0]?.online === false);
     guest.disconnect();
     const before = await offline;
-    expect(before.guestReserved).toBe(true);
-    expect(before.guestOnline).toBe(false);
+    expect(before.peers).toHaveLength(1);
+    expect(before.peers[0]?.online).toBe(false);
     const returning = connect(guestSession.token);
     const restored = await enter(returning);
-    expect(restored.guestOnline).toBe(true);
-    expect(restored.generation).toBeGreaterThan(before.generation);
+    const peer = restored.peers[0]!;
+    expect(peer.online).toBe(true);
+    expect(peer.generation).toBeGreaterThan(before.peers[0]!.generation);
     const kicked = new Promise((resolve) => returning.once('room:ended', resolve));
-    const response = await host.timeout(1000).emitWithAck('guest:kick');
+    const response = await host.timeout(1000).emitWithAck('guest:kick', peer.id);
     expect(response).toMatchObject({ ok: true, data: { code: expect.any(String) } });
     expect(await kicked).toBe('kicked');
     await expect(enter(connect(guestSession.token))).rejects.toThrow('session_expired');
@@ -188,7 +232,7 @@ describe('salas y señalización', () => {
 
   it('libera la plaza después de la gracia y autentica la configuración ICE', async () => {
     const { room, host, guest } = await pair();
-    const offline = nextState(host, (state) => !state.guestOnline);
+    const offline = nextState(host, (state) => state.peers[0]?.online === false);
     guest.disconnect();
     await offline;
     now += 90_001;
@@ -201,8 +245,12 @@ describe('salas y señalización', () => {
     expect(await ice.json()).toEqual({ iceServers: [{ urls: expect.stringContaining('stun:') }], expiresAt: null });
   });
 
-  it('reserva las credenciales de retransmisión para una pareja conectada y en directo', async () => {
+  it('emite credenciales de retransmisión solo al participante en línea de una sala en directo', async () => {
     const { room, host, guestSession } = await pair();
+    const second = await addGuest(room);
+    const detached = nextState(host, (state) => state.peers.some(({ id, online }) => id === second.peer.id && !online));
+    second.guest.disconnect();
+    await detached;
     const load = async (token: string) => {
       const response = await fetch(origin + '/api/ice', { headers: { Authorization: 'Bearer ' + token } });
       expect(response.status).toBe(200);
@@ -214,6 +262,7 @@ describe('salas y señalización', () => {
       expiresAt: expect.any(Number),
       iceServers: expect.arrayContaining([{ urls: ['turn:relay.example:3478'], username: expect.any(String), credential: expect.any(String) }]),
     });
+    expect(await load(second.guestSession.token)).toMatchObject({ expiresAt: null });
     expect(await host.timeout(1000).emitWithAck('stream:set', false)).toEqual({ ok: true });
     expect(await load(room.token)).toMatchObject({ expiresAt: null });
   });

@@ -5,16 +5,18 @@ export class Limits {
 
   constructor(private readonly now: () => number) {}
 
-  check(key: string, max: number, interval: number) {
+  check(key: string, max: number, interval: number, consume = true) {
     const bucket = this.buckets.get(key);
     const now = this.now();
     if (bucket && bucket.until > now) {
       if (bucket.count >= max) {
         throw new RequestError('limited', 429, Math.ceil((bucket.until - now) / 1000));
       }
-      bucket.count++;
+      if (consume) bucket.count++;
       return;
     }
+
+    if (!consume) return;
 
     if (this.buckets.size >= 20_000) {
       this.sweep();

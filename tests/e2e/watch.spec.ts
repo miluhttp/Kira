@@ -212,6 +212,34 @@ test('sala privada, audio y video RTP, cambio de fuente, reconexión y limpieza'
   }
 });
 
+test('cinco invitados ven la misma emisión y expulsar a uno conserva las otras conexiones', async ({ page, browser }) => {
+  await useSyntheticCapture(page);
+  const { code, invite } = await createRoom(page);
+  const audience: Awaited<ReturnType<typeof guestJoin>>[] = [];
+  try {
+    audience.push(await guestJoin(browser, invite, code));
+    const first = audience[0]!.guest;
+    await page.getByRole('button', { name: 'Compartir pestaña' }).click();
+    await expectAv(first, page);
+    const firstConnections = await first.evaluate(() => window.watchPeers.length);
+
+    for (let index = 1; index < 5; index++) audience.push(await guestJoin(browser, invite, code));
+    await expect(page.getByText('5 / 5', { exact: true })).toBeVisible();
+    await Promise.all(audience.map(({ guest }) => expectAv(guest, page)));
+    await page.getByRole('combobox', { name: 'Invitado para calidad de conexión' }).selectOption({ label: 'Invitado 5' });
+    await expect(page.getByText('Directa', { exact: true })).toBeVisible();
+    expect(await first.evaluate(() => window.watchPeers.length)).toBe(firstConnections);
+
+    await page.getByRole('button', { name: 'Expulsar invitado 2', exact: true }).click();
+    await expect(audience[1]!.guest.getByText('El anfitrión te retiró de la sala.')).toBeVisible();
+    await expect(page.getByText('4 / 5', { exact: true })).toBeVisible();
+    await expectAv(first, page);
+    expect(await first.evaluate(() => window.watchPeers.length)).toBe(firstConnections);
+  } finally {
+    await Promise.all(audience.map(({ context }) => context.close()));
+  }
+});
+
 test('validación del código, interfaz móvil, expulsión y cierre definitivo', async ({ page, browser }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   const { code, invite } = await createRoom(page);

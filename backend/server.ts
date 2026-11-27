@@ -6,9 +6,9 @@ import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
 import type { Socket } from 'socket.io';
-import { joinSchema, roomIdSchema, signalSchema, tokenSchema } from '../shared/contracts.ts';
+import { guestIdSchema, joinSchema, roomIdSchema, signalSchema, tokenSchema } from '../shared/contracts.ts';
 import type { ClientEvents, Result, ServerEvents } from '../shared/contracts.ts';
-import { createIceConfig, defaultIce, requestIceConfig } from './ice.ts';
+import { defaultIce, requestIceConfig } from './ice.ts';
 import type { IceOptions } from './ice.ts';
 import { Limits } from './limits.ts';
 import { RequestError, Rooms } from './rooms.ts';
@@ -116,26 +116,34 @@ export function createWatchServer(options: Options = {}) {
     const id = roomIdSchema.safeParse(req.params.id);
     const body = joinSchema.safeParse(req.body);
     if (!id.success || !body.success) throw new RequestError('invalid_request', 400);
-    limits.check('room-join:' + id.data + ':' + address, 6, 10 * 60_000);
+    const failures = 'room-join-failed:' + id.data + ':' + address;
+    limits.check(failures, 6, 10 * 60_000, false);
     limits.check('room-join:' + id.data, 45, 10 * 60_000);
     rooms.sweep();
-    res.status(201).json(rooms.join(id.data, body.data.code));
+    try {
+      res.status(201).json(rooms.join(id.data, body.data.code));
+    } catch (error) {
+      if (error instanceof RequestError && error.code === 'invalid_code') limits.check(failures, 6, 10 * 60_000);
+      throw error;
+    }
   });
   app.get('/api/ice', async (req, res) => {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
-    limits.check('ice-ip:' + ip(req), 80, 60_000);
+    limits.check('ice-ip:' + ip(req), 120, 60_000);
     const { room, member } = authenticate(token);
-    limits.check('ice-member:' + member.key, 20, 60_000);
+    limits.check('ice-member:' + member.key, member.role === 'host' ? 60 : 20, 60_000);
     const settings = options.ice ?? defaultIce;
-    const stunOnly = { stunUrls: settings.stunUrls, turnUrls: [] };
-    if (!room.live || !room.host.socketId || !room.guest?.socketId) {
-      res.json(createIceConfig(stunOnly, now(), room.expiresAt));
+    const stunOnly = { iceServers: settings.stunUrls.map((urls) => ({ urls })), expiresAt: null };
+    const hasOnlineGuest = () => [...room.guests.values()].some((guest) => guest.socketId);
+    const socketId = member.socketId;
+    if (!room.live || !room.host.socketId || !socketId || !hasOnlineGuest()) {
+      res.json(stunOnly);
       return;
     }
     const generation = room.generation;
     const config = await requestIceConfig(settings, now(), room.expiresAt);
     authenticate(token);
-    res.json(room.generation === generation ? config : createIceConfig(stunOnly, now(), room.expiresAt));
+    res.json(room.generation === generation && member.socketId === socketId && hasOnlineGuest() ? config : stunOnly);
   });
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'invalid_request' }); });
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
@@ -172,7 +180,8 @@ export function createWatchServer(options: Options = {}) {
       const membership = socket.data.membership;
       const { member } = membership;
       if (!rooms.isCurrent(membership, socket.id)) throw new RequestError('session_expired', 401);
-      limits.check((isSignal ? 'signal:' : 'control:') + member.key, isSignal ? 180 : 30, 10_000);
+      const max = isSignal ? (member.role === 'host' ? 500 : 180) : 30;
+      limits.check((isSignal ? 'signal:' : 'control:') + member.key, max, 10_000);
       if (role !== 'either' && role !== member.role) throw new RequestError('forbidden', 403);
       action(membership, reply);
     } catch (error) {
@@ -189,13 +198,15 @@ export function createWatchServer(options: Options = {}) {
       rooms.setLive(room, live);
       reply(ok);
     }));
-    socket.on('stream:refresh', (ack) => authorize(socket, ack, 'host', ({ room }, reply) => {
+    socket.on('stream:refresh', (guestId, ack) => authorize(socket, ack, 'host', ({ room }, reply) => {
+      if (!guestIdSchema.safeParse(guestId).success) throw new RequestError('invalid_request', 400);
       if (!room.live) throw new RequestError('stale', 409);
-      rooms.refresh(room);
+      rooms.refresh(room, guestId);
       reply(ok);
     }));
-    socket.on('guest:kick', (ack) => authorize(socket, ack, 'host', ({ room }, reply) => {
-      rooms.removeGuest(room);
+    socket.on('guest:kick', (guestId, ack) => authorize(socket, ack, 'host', ({ room }, reply) => {
+      if (!guestIdSchema.safeParse(guestId).success) throw new RequestError('invalid_request', 400);
+      if (!rooms.removeGuest(room, guestId)) throw new RequestError('stale', 409);
       reply({ ok: true, data: rooms.invite(room) });
     }));
     socket.on('room:invite', (ack) => authorize(socket, ack, 'host', ({ room }, reply) => {
@@ -206,22 +217,25 @@ export function createWatchServer(options: Options = {}) {
       reply(ok);
       rooms.close(room, 'closed');
     }));
-    socket.on('room:leave', (ack) => authorize(socket, ack, 'guest', ({ room }, reply) => {
+    socket.on('room:leave', (ack) => authorize(socket, ack, 'guest', ({ room, member }, reply) => {
       reply(ok);
-      rooms.removeGuest(room, false);
+      rooms.removeGuest(room, member.id, false);
       socket.disconnect(true);
     }));
     socket.on('signal', (payload, ack) => authorize(socket, ack, 'either', ({ room, member }, reply) => {
       const parsed = signalSchema.safeParse(payload);
       if (!parsed.success) throw new RequestError('invalid_request', 400);
       const signal = parsed.data;
-      if (signal.generation !== room.generation || !room.live) throw new RequestError('stale', 409);
+      if (member.role === 'guest' && member.id !== signal.guestId) throw new RequestError('forbidden', 403);
       if ((signal.kind === 'offer' && member.role !== 'host')
         || ((signal.kind === 'answer' || signal.kind === 'restart') && member.role !== 'guest')) {
         throw new RequestError('forbidden', 403);
       }
-      const target = member.role === 'host' ? room.guest : room.host;
+      const guest = room.guests.get(signal.guestId);
+      if (!guest || signal.generation !== guest.generation || !room.live) throw new RequestError('stale', 409);
+      const target = member.role === 'host' ? guest : room.host;
       if (!target?.socketId) throw new RequestError('offline', 409);
+      if (member.role === 'host') limits.check('host-signal:' + guest.key, 180, 10_000);
       io.to(target.socketId).emit('signal', signal);
       reply(ok);
     }, true));

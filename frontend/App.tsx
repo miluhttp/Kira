@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowDownRight, ArrowRight, ArrowUpRight, AudioLines, Check, Copy, DoorOpen, KeyRound, Link2, LockKeyhole, MonitorUp, Play, Plus, Radio, RefreshCw, ShieldCheck, Square, UsersRound, Wifi, X } from 'lucide-react';
-import { codeSchema, roomIdSchema } from '../shared/contracts.ts';
+import { codeSchema, MAX_GUESTS, roomIdSchema } from '../shared/contracts.ts';
 import type { Invitation, Session } from '../shared/contracts.ts';
 import { createRoom, errorMessage, joinRoom, rememberSession, restoreSession } from './room-api.ts';
 import { Player } from './Player.tsx';
@@ -75,7 +75,7 @@ function Home({ roomId, enter }: { roomId: string | null; enter: (session: Sessi
           <span className="orbit-light" />
         </div>
         <h1 id="hero-heading">{roomId ? <>Te invitaron<br />a una sala<span>.</span></> : <>Mira en<br />compañía<span>.</span></>}</h1>
-        <p>{roomId ? 'Escribe el código que te envió el anfitrión para ver su transmisión.' : 'Comparte una pestaña con audio y video en tiempo real, en una sala privada para dos.'}</p>
+        <p>{roomId ? 'Escribe el código que te envió el anfitrión para ver su transmisión.' : `Comparte una pestaña con audio y video en tiempo real, en una sala privada para hasta ${MAX_GUESTS} invitados.`}</p>
         {!roomId && <div className="create-area">
           <button className="button primary hero-button" onClick={() => void create()} disabled={pending !== null}>
             <Plus size={19} /> {pending === 'create' ? 'Creando sala…' : 'Crear una sala'}<ArrowUpRight className="end-icon" size={19} />
@@ -148,22 +148,27 @@ function ShareControls({ session, invitation, disabled, renew }: {
 function Room({ session, initialInvitation, exit }: { session: Session; initialInvitation: Invitation | null; exit: () => void }) {
   const room = useRoom(session, initialInvitation);
   const [confirm, setConfirm] = useState(false);
+  const [qualityGuestId, setQualityGuestId] = useState('');
   const host = session.role === 'host';
   const isOnline = room.socketState === 'online';
   const active = Boolean(room.snapshot?.live);
   const stream = host ? room.local : room.remote;
-  const connected = room.peerState === 'connected' && isOnline;
+  const guests = room.snapshot?.peers ?? [];
+  const selectedGuest = guests.find((guest) => guest.id === qualityGuestId) ?? guests.find((guest) => guest.online) ?? guests[0];
+  const peer = selectedGuest && room.peerViews.get(selectedGuest.id);
+  const connected = isOnline && guests.some((guest) => room.peerViews.get(guest.id)?.state === 'connected');
+  const videoLight = guests.some((guest) => room.peerViews.get(guest.id)?.videoLight);
   const status = !isOnline ? (room.socketState === 'connecting' ? 'Conectando' : 'Reconectando')
-    : room.peerState === 'failed' ? 'Conexión interrumpida'
-    : room.peerState === 'recovering' ? 'Recuperando conexión'
     : connected ? 'Conectado'
+    : peer?.state === 'failed' ? 'Conexión interrumpida'
+    : peer?.state === 'recovering' ? 'Recuperando conexión'
     : !host && room.snapshot && !room.snapshot.hostOnline ? 'Anfitrión desconectado'
-    : active && room.snapshot?.guestOnline ? 'Conectando video' : 'Sala conectada';
+    : active && guests.some((guest) => guest.online) ? 'Conectando video' : 'Sala conectada';
   const placeholder = host ? ['Comparte una pestaña', 'Elige una pestaña y activa la opción de compartir su audio.']
     : !isOnline || (room.snapshot && !room.snapshot.hostOnline) ? ['Esperando conexión', 'El video volverá cuando se restablezca la conexión.']
     : active ? ['Conectando la transmisión', 'El video aparecerá cuando se establezca la conexión.']
     : ['Esperando al anfitrión', 'La transmisión empezará cuando comparta una pestaña.'];
-  const metrics = room.metrics;
+  const metrics = peer?.metrics;
 
   if (room.ended) return <>
     <Header />
@@ -197,15 +202,22 @@ function Room({ session, initialInvitation, exit }: { session: Session; initialI
             {room.local && <button className="button secondary" disabled={room.capturing} onClick={room.stop}><Square size={15} /> Detener transmisión</button>}
             {room.local && <button className="button secondary" type="button" aria-pressed={room.videoSaving} onClick={room.toggleVideoSaving}>Video ligero</button>}
           </div>}
-          {host && room.videoLight && !room.videoSaving && <p className="room-message" role="status">La calidad del video bajó para sostener la conexión.</p>}
+          {host && videoLight && !room.videoSaving && <p className="room-message" role="status">La calidad del video bajó para sostener la conexión.</p>}
           {room.failure && <p className="form-error room-message" role="alert">{room.failure}</p>}
           {room.notice && <p className="room-message" role="status">{room.notice}</p>}
-          {room.peerState === 'failed' && <p className="room-message" role="status">
-            {room.relayAvailable === false ? 'La ruta directa falló y el servidor no entregó una ruta de respaldo TURN.' : 'No se pudo conectar el audio y el video.'}{' '}
-            <button className="text-button" onClick={room.retry}>Reintentar</button>
+          {selectedGuest && peer?.state === 'failed' && <p className="room-message" role="status">
+            {host && guests.length > 1 && <strong>Invitado {selectedGuest.number}. </strong>}
+            {peer.relayAvailable === false ? 'La ruta directa falló y el servidor no entregó una ruta de respaldo TURN.' : 'No se pudo conectar el audio y el video.'}{' '}
+            <button className="text-button" onClick={() => room.retry(selectedGuest.id)}>Reintentar</button>
           </p>}
           <section className="quality" aria-labelledby="quality-title">
-            <div className="section-title"><AudioLines size={17} /><h2 id="quality-title">Calidad de conexión</h2></div>
+            <div className="section-title quality-title">
+              <AudioLines size={17} /><h2 id="quality-title">Calidad de conexión</h2>
+              {host && guests.length > 1 && <select className="quality-guest" aria-label="Invitado para calidad de conexión"
+                value={selectedGuest?.id ?? ''} onChange={(event) => setQualityGuestId(event.target.value)}>
+                {guests.map((guest) => <option key={guest.id} value={guest.id}>Invitado {guest.number}</option>)}
+              </select>}
+            </div>
             <dl>
               <div><dt>Latencia (RTT)</dt><dd>{metrics?.rtt != null ? metrics.rtt + ' ms' : '—'}</dd></div>
               <div><dt>Bitrate</dt><dd>{metrics?.bitrate != null ? metrics.bitrate + ' kb/s' : '—'}</dd></div>
@@ -219,14 +231,25 @@ function Room({ session, initialInvitation, exit }: { session: Session; initialI
           <ShareControls session={session} invitation={room.invitation}
             disabled={room.busy || !isOnline} renew={() => void room.action('room:invite')} />
           <section className="room-panel audience" aria-labelledby="audience-title">
-            <div className="section-title"><UsersRound size={18} /><h2 id="audience-title">Espectadores</h2><span className="counter">{room.snapshot?.guestOnline ? '1' : '0'} / 1</span></div>
-            {room.snapshot?.guestReserved ? <div className="audience-item">
-              <span><span className={'status-dot' + (room.snapshot.guestOnline ? ' guest-online' : '')} />{room.snapshot.guestOnline ? 'Invitado conectado' : 'Invitado reconectando'}</span>
-              <button type="button" className="text-button danger" disabled={room.busy || !isOnline} onClick={() => void room.action('guest:kick')}>Expulsar</button>
-            </div> : <p>El invitado aparecerá aquí cuando se una.</p>}
+            <div className="section-title"><UsersRound size={18} /><h2 id="audience-title">Espectadores</h2><span className="counter">{guests.length} / {MAX_GUESTS}</span></div>
+            {guests.length ? <ul className="audience-list">
+              {guests.map((guest) => {
+                const state = room.peerViews.get(guest.id)?.state;
+                const status = !guest.online ? 'Invitado reconectando' : state === 'failed' ? 'Conexión de video interrumpida'
+                  : state === 'recovering' ? 'Recuperando video' : 'Invitado conectado';
+                return <li className="audience-item" key={guest.id}>
+                  <div>
+                    <strong>Invitado {guest.number}</strong>
+                    <span className="audience-status"><span className={'status-dot' + (guest.online ? ' guest-online' : '')} aria-hidden="true" />{status}</span>
+                  </div>
+                  <button type="button" className="text-button danger" disabled={room.busy || !isOnline}
+                    aria-label={'Expulsar invitado ' + guest.number} onClick={() => void room.action('guest:kick', guest.id)}>Expulsar</button>
+                </li>;
+              })}
+            </ul> : <p>El invitado aparecerá aquí cuando se una.</p>}
           </section>
           {confirm ? <div className="confirm-close">
-            <p role="status">Se desconectará al invitado y el enlace dejará de funcionar.</p>
+            <p role="status">Se desconectará a todos los invitados y el enlace dejará de funcionar.</p>
             <div><button className="button secondary" disabled={room.busy || !isOnline} onClick={() => void room.action('room:close')}>Sí, cerrar sala</button>
             <button className="icon-button" aria-label="Cancelar cierre" onClick={() => setConfirm(false)}><X /></button></div>
           </div> : <button className="button close-room" disabled={room.busy || !isOnline} onClick={() => setConfirm(true)}><DoorOpen size={17} /> Cerrar sala</button>}

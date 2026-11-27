@@ -1,6 +1,6 @@
 # Watch Together
 
-Comparte audio y video de una pestaña en una sala privada para un anfitrión y un invitado. React y Express se sirven desde el mismo origen. Socket.IO intercambia señalización y WebRTC transporta el audio y el video.
+Comparte audio y video de una pestaña en una sala privada para un anfitrión y hasta cinco invitados. React y Express se sirven desde el mismo origen. Socket.IO intercambia señalización y WebRTC transporta el audio y el video.
 
 ## Abrir en esta computadora
 
@@ -14,7 +14,7 @@ npm.cmd start
 
 Abre [http://127.0.0.1:3000](http://127.0.0.1:3000) en Chrome o Edge de escritorio. En Linux o macOS usa `npm` en lugar de `npm.cmd`. Para desarrollo con recarga, usa `npm.cmd run dev`. `Ctrl+C` detiene el proceso si lo arrancaste en primer plano.
 
-Crea una sala y copia el enlace y el código. Para una prueba local, abre la invitación en una ventana de incógnito o en otro perfil del mismo navegador. Selecciona **Compartir pestaña** y marca la opción de compartir el audio. La vista previa del anfitrión está silenciada; el invitado activa el audio con el control del reproductor.
+Crea una sala y copia el enlace y el código. Los cinco invitados pueden usar la misma invitación. Para una prueba local, abre la invitación en una ventana de incógnito o en otro perfil del navegador. Selecciona **Compartir pestaña** y marca la opción de compartir el audio. El invitado activa el audio con el control del reproductor.
 
 ## Prueba entre dispositivos
 
@@ -46,6 +46,7 @@ La [guía de validación](docs/validacion.md) detalla la cobertura y la comproba
 - El anfitrión requiere Chrome o Edge de escritorio con acceso a captura de pestaña. Si el navegador no devuelve una superficie identificada como pestaña, la captura se libera. El audio de pestaña y la exclusión del cursor dependen del navegador y del sistema. El contenido protegido puede verse negro o quedar silenciado. [Controles de captura de Chromium](https://developer.chrome.com/docs/web-platform/screen-sharing-controls) · [Especificación Screen Capture](https://w3c.github.io/mediacapture-screen-share/)
 - La meta es hasta 1080p y 30 fps en una fuente compatible. La resolución efectiva depende de la pestaña, el navegador y la conexión. El navegador ajusta el envío mediante su control de congestión. La latencia mostrada es RTT de red. [Especificación WebRTC](https://w3c.github.io/webrtc-pc/webrtc.html)
 - Si hay congestión sostenida, Kira reduce el video y vuelve a su calidad normal cuando la conexión se estabiliza. El anfitrión también puede activar **Video ligero** durante la transmisión. Ese modo tiene como objetivo hasta 360p, 15 fps y 450 kb/s de video y conserva el audio de la pestaña.
+- El anfitrión envía una copia a cada invitado y reparte el límite de video entre las conexiones. Con más invitados, la calidad por persona depende de la velocidad de subida del anfitrión. Los enlaces TURN usan la cuota de retransmisión del proveedor.
 - En algunas redes, STUN por sí solo no alcanza para negociar un enlace directo. El TURN opcional requiere un servidor accesible. En un enlace P2P, los pares y la infraestructura ICE pueden conocer direcciones necesarias para el transporte.
 - La aplicación conserva en memoria digests de tokens y códigos. El navegador guarda su token de sesión en la pestaña para recuperar la conexión. El servicio no almacena pistas, archivos multimedia ni códigos en texto plano. TURN retransmite paquetes cifrados de WebRTC.
 

@@ -24,6 +24,12 @@ describe('video para conexiones débiles', () => {
     expect(videoEncoding({ width: 1080, height: 1920 }, true).scaleResolutionDownBy).toBeCloseTo(1920 / 360);
     expect(videoEncoding({}, false)).toEqual({ maxBitrate: 4_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 });
   });
+
+  it('reparte el límite normal de video entre los invitados conectados', () => {
+    expect(videoEncoding({}, false, 2).maxBitrate).toBe(2_250_000);
+    expect(videoEncoding({}, false, 5).maxBitrate).toBe(900_000);
+    expect(videoEncoding({}, true, 5).maxBitrate).toBe(450_000);
+  });
 });
 
 function fakeCapture(surface: string) {

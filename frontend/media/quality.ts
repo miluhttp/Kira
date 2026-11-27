@@ -15,8 +15,8 @@ export class BandwidthMonitor {
   }
 }
 
-export function videoEncoding(settings: MediaTrackSettings, light: boolean): RTCRtpEncodingParameters {
-  if (!light) return { maxBitrate: 4_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 };
+export function videoEncoding(settings: MediaTrackSettings, light: boolean, viewerCount = 1): RTCRtpEncodingParameters {
+  if (!light) return { maxBitrate: Math.floor(4_500_000 / Math.max(1, viewerCount)), maxFramerate: 30, scaleResolutionDownBy: 1 };
   const { width, height } = settings;
   const scale = width && height ? Math.max(1, width / 640, height / 360) : 2;
   return { maxBitrate: 450_000, maxFramerate: 15, scaleResolutionDownBy: scale };

@@ -7,10 +7,11 @@ El 26 de noviembre de 2026 pasaron las 16 pruebas de Vitest y las tres de Playwr
 | Comprobación | Evidencia |
 | --- | --- |
 | Salas privadas y sesiones | Vitest verifica alta, cierre, aforo, códigos incorrectos, validez del código hasta el fin de la sala, caducidad con sockets abiertos, reserva de reconexión y autorización por rol y origen. |
+| Cinco invitados | Vitest verifica el límite de cinco plazas y el aislamiento de la señalización. Playwright comprueba que los cinco invitados reciben audio y video, y que expulsar a uno conserva la conexión de quien ya estaba viendo. |
 | Protección contra intentos repetidos | Las pruebas HTTP verifican el bloqueo por IP y sala, el encabezado `Retry-After` y el restablecimiento de acceso tras el intervalo. |
 | Señalización | Las pruebas de Socket.IO verifican SDP, candidatos ICE, alcance de sala, rechazo de generaciones anteriores y revocación de la sesión al expulsar. |
 | Captura y ICE | Vitest verifica que se solicite audio de pestaña, se rechacen superficies distintas, se liberen las pistas y se esperen las descripciones remotas antes de aplicar candidatos. |
-| TURN | Vitest verifica la firma y caducidad de las credenciales compatibles con coturn y que solo se emitan para una pareja conectada con una transmisión activa. |
+| TURN | Vitest verifica la firma y caducidad de las credenciales compatibles con coturn y que solo se emitan cuando el participante está conectado, la transmisión está activa y hay invitados en línea. |
 | Audio y video | Playwright usa audio y video de prueba y exige que Chrome reciba ambos a través de WebRTC. Comprueba el fotograma de la nueva fuente, el retorno tras perder el WebSocket y los controles del reproductor. |
 | Captura nativa | La prueba opcional de Playwright usa `getDisplayMedia()` sin sustituciones, con audio y video de una pestaña de prueba. El selector se automatiza en Chromium con una opción habilitada solo durante esa prueba. |
 | Estado y calidad | Vitest comprueba el cálculo de RTT, bitrate, resolución, pérdida y ruta a partir de informes RTC. Playwright comprueba que los valores de una transmisión aparezcan en la interfaz. |

@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { hostSessionSchema, iceConfigSchema, sessionSchema } from '../shared/contracts.ts';
+import { hostSessionSchema, iceConfigSchema, MAX_GUESTS, sessionSchema } from '../shared/contracts.ts';
 import type { ErrorCode, IceConfig, Session } from '../shared/contracts.ts';
 
 export const messages: Record<ErrorCode, string> = {
   invalid_request: 'Comprueba que el enlace y el código estén completos.',
   invalid_code: 'El código de acceso es incorrecto.',
   room_missing: 'La sala ya no está disponible.',
-  room_full: 'La sala ya tiene un invitado.',
+  room_full: `La sala está llena. El máximo es de ${MAX_GUESTS} invitados.`,
   capacity: 'El servicio está al límite de salas. Inténtalo en unos minutos.',
   session_expired: 'Tu sesión ha caducado. Vuelve a entrar con un código vigente.',
   forbidden: 'No tienes permiso para realizar esta acción.',
